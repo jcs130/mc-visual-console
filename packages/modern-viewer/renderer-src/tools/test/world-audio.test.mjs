@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
 import { test } from 'node:test';
+import { createViewerMining } from '../../host/viewer-mining.mjs';
 
 const script = await readFile(new URL('../minecraft-viewer-sound.js', import.meta.url), 'utf8');
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -336,6 +337,34 @@ test('dig hit, edible item use and actual attacks have local feedback without in
   view.socket.emit('tacticalAttack', { id: 7 }); await view.advance(100); assert.equal(view.starts.length, 3);
   assert.equal(view.starts[2].buffer.duration, 0.5);
   view.close();
+});
+test('packet-paced mining plays a short dig and verified break once, even with a native sound echo', async () => {
+  const position = { x: 0, y: 64, z: 0 };
+  const levelBreak = { kind: 'world_event', effectId: 2001, data: 1, blockName: 'stone', position };
+  for (const nativeFirst of [true, false]) {
+    const view = fixture(); await view.ready(); await view.unlock();
+    const mining = createViewerMining({
+      blockAt: () => ({ name: 'stone', stateId: 1 }),
+      blockNameForState: id => id === 0 ? 'air' : 'stone',
+      showDig: (at, block) => view.socket.emit('digProgress', at ? { ...at, stage: 0, blockName: block.name } : { stage: null }),
+      showBreak: value => view.socket.emit('presentationEvent', value),
+    });
+    const publishNativeBreak = () => {
+      if (mining.acceptWorldEvent(levelBreak)) view.socket.emit('presentationEvent', levelBreak);
+    };
+    mining.outgoing('block_dig', { status: 0, location: position });
+    mining.outgoing('block_dig', { status: 2, location: position });
+    if (nativeFirst) publishNativeBreak();
+    mining.blockChange({ location: position, type: 0 });
+    mining.blockChange({ location: position, type: 0 });
+    if (!nativeFirst) publishNativeBreak();
+    view.socket.emit('worldSound', { name: 'block.stone.break', category: 'blocks', position });
+    await view.advance(100);
+    assert.equal(view.starts.length, 2);
+    assert.ok(view.requests.includes('/sounds/hit.ogg'));
+    assert.equal(view.requests.filter(url => url === '/sounds/break.ogg').length, 1);
+    view.close();
+  }
 });
 test('missing local audio reports a sanitized playback error instead of silent success', async () => {
   const view = fixture({ failSoundFetch: true }); await view.ready(); await view.unlock();

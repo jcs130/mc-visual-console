@@ -230,7 +230,7 @@ socket.emit('presentationEvent', { kind: 'effect', id: effectId, active: false }
 
 钓获与声音有独立的通用 Mineflayer 桥接示例，见 [host/README.md](host/README.md)。钓获来源同时核对本人的鱼漂、上钩、真实收竿、向施法者飞来的掉落实体、本人的 collect 包和对应背包增量。宝藏、杂物和自定义物品使用同一逻辑，不维护鱼种白名单；新浏览器连接不重放过去的钓获。
 
-原版也在客户端生成部分声音。`presentationEvent` 的 pickup 应带 `self`、`entityId`、`collectorId` 和 `entityName`，自捡物品或经验才能播放本地拾取音。脚步使用 avatarState 的实际位置、onGround 与 surfaceBlock；digProgress 可以带真实 blockName。前端读取从本机 1.20.6 客户端导出的 block-sounds.json，区分草地、木头、雪等声音。没有已加载的方块或对应资源时保持安静，不猜材质、不声称操作成功。客户端声音会与近期同名服务端声音去重。
+原版也在客户端生成部分声音。`presentationEvent` 的 pickup 应带 `self`、`entityId`、`collectorId` 和 `entityName`，自捡物品或经验才能播放本地拾取音。脚步使用 avatarState 的实际位置、onGround 与 surfaceBlock。挖掘开始时在真实的同连接发包后立即推送带 `blockName` 的 `digProgress`，保证两次角色采样之间开始并结束的挖掘也有敲击音。原生 `2001` 和来自同一挖掘坐标的客户端接收方块移除包合并为一次破碎反馈。结束发包、取消和本地的预测方块变化均不能替代服务器确认。前端使用从匹配版本客户端导出的 block-sounds.json 查材质，并与近期同名服务端音效去重。
 
 `inWater` 的真实变化与位移驱动入水、游泳音，首次水中快照不误报入水；`burning` 驱动着火声，熄火清掉正在播或等待中的声音。按钮/菜单仅对可信用户点击播放原版 UI 点击音；展示数据不会制造伤害、死亡或成功施法声音。
 
