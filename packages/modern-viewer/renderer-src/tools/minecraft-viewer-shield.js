@@ -3,7 +3,7 @@ import {PAPER_SHIELD_PARTS} from './paper-ysm-items.js';
 import {createNativeModelPart} from '../native-viewer/native-entity-model.js';
 let cortiShieldTexture = null;
 /** Original shield geometry/UVs for both first-person hands and vanilla avatars. */
-function cortiShieldModel() {
+function cortiShieldModel(firstPerson = false) {
   const three = globalThis.THREE;
   const root = new three.Group();
   root.name = 'corti-shield';
@@ -12,7 +12,14 @@ function cortiShieldModel() {
     cortiShieldTexture.colorSpace=three.SRGBColorSpace;cortiShieldTexture.magFilter=three.NearestFilter;
     cortiShieldTexture.minFilter=three.NearestFilter;cortiShieldTexture.generateMipmaps=false;
   }
-  const material=new three.MeshLambertMaterial({map:cortiShieldTexture,alphaTest:.1,side:three.DoubleSide});
+  const material = new three.MeshLambertMaterial({ map: cortiShieldTexture, alphaTest: .1, side: three.DoubleSide });
+  // The hand pass borrows the terrain lights. Keep the original texture readable
+  // even when those lights approach zero, while preserving dynamic lighting.
+  if (firstPerson) {
+    material.emissive.set(0xffffff);
+    material.emissiveMap = cortiShieldTexture;
+    material.emissiveIntensity = 0.55;
+  }
   const original=createNativeModelPart(PAPER_SHIELD_PARTS,material,[64,64]);root.add(original.root);
   root.userData.dispose=()=>{root.removeFromParent();original.dispose();material.dispose();};
   return root;
@@ -21,7 +28,7 @@ function cortiShieldModel() {
 function cortiShieldPose(raised) {
   return raised
     ? { x: .08, y: .14, z: .05, yaw: -.22, pitch: -.08, scale: .64 }
-    : { x: .26, y: -.23, z: -.20, yaw: -.70, pitch: .10, scale: .49 };
+    : { x: .15, y: -.21, z: -.20, yaw: -.70, pitch: .10, scale: .49 };
 }
 
 function cortiApplyFirstPersonShield(offhand, raised, now = performance.now(), hand='left') {
@@ -48,7 +55,7 @@ function cortiInstallShieldHand(offhand, hand) {
     if (String(item?.name || '').replace(/^minecraft:/, '') !== 'shield') {
       return createItemModel.call(this, item);
     }
-    const model = cortiShieldModel();
+    const model = cortiShieldModel(true);
     const idle = cortiShieldPose(false);
     model.position.set(idle.x, idle.y, idle.z);
     model.rotation.set(idle.pitch, idle.yaw, -.11);

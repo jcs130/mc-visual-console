@@ -42,6 +42,7 @@ function browser() {
   runInContext(source, context);
   runInContext('cortiRenderInventory = function(parent, inventory) { parent.inventory = inventory; };', context);
   runInContext('cortiRenderCrafting = function(parent, container) { parent.crafting = container; };', context);
+  runInContext('cortiRenderChest = function(parent, container) { parent.chest = container; };', context);
   const inventory = [{ name: 'diamond_sword' }];
   const subject = { playerUuid: '00000000-0000-3000-8000-000000000001', playerName: 'Player', entityId: 3 };
   events.get('avatarState')({ inventory, entity: { id: subject.entityId, uuid: subject.playerUuid } });
@@ -60,16 +61,60 @@ function browser() {
       ttlMs: 3500, input: { operations: [{ id, kind: 'inventory', slot: 9, windowId, remainingMs: 3200 }] }, ...override };
     visualState.accept(frame); emit('agentVisualization', frame);
   };
-  return { emit, preview, advance, menu, button, close, key, label, body, inventory, timers, operation, subject };
+  return { emit, preview, advance, menu, button, close, key, title, label, body, inventory, timers, operation, subject };
 }
 
-test('a real container remains displayed while the same player moves; a close receipt still closes it', () => {
+test('small movement preserves the same container; travel dismisses it without waiting for a close packet', () => {
   const h = browser();
-  h.emit('containerState', { id: 6, type: 'inventory', title: '真实窗口', slots: [] });
-  h.emit('position', { pos: { x: 8, y: 65, z: 8 } });
+  const chest = { id: 6, type: 'minecraft:generic_9x3', title: 'container.chest', slots: [] };
+  h.emit('containerState', chest);
+  h.emit('position', { pos: { x: 3, y: 64, z: 1 } });
   assert.equal(h.menu.hidden, false);
+  assert.equal(h.title.textContent, '箱子');
   assert.equal(h.menu.dataset.inventorySource, 'container');
+  h.emit('position', { pos: { x: 8, y: 65, z: 8 } });
+  assert.equal(h.menu.hidden, true);
+  h.emit('containerState', { ...chest, slots: [{ name: 'apple' }] });
+  assert.equal(h.menu.hidden, true);
   h.emit('containerState', null);
+  assert.equal(h.menu.hidden, true);
+  h.emit('containerState', chest);
+  assert.equal(h.menu.hidden, false);
+});
+
+test('identical snapshots cannot renew a chest; changing slots cannot exceed its hard deadline', () => {
+  const h = browser(), chest = { id: 6, type: 'minecraft:generic_9x3', slots: [] };
+  h.emit('containerState', chest);
+  h.advance(14_999);
+  h.emit('containerState', { ...chest });
+  h.advance(1);
+  assert.equal(h.menu.hidden, true);
+  h.emit('containerState', null);
+  h.emit('containerState', chest);
+  for (const count of [1, 2]) {
+    h.advance(10_000);
+    h.emit('containerState', { ...chest, slots: [{ name: 'apple', count }] });
+  }
+  h.advance(9_999);
+  assert.equal(h.menu.hidden, false);
+  h.advance(1);
+  assert.equal(h.menu.hidden, true);
+});
+
+test('P pins the current read-only chest and stops applying travel and timeout until unpinned', () => {
+  const h = browser(), chest = { id: 6, type: 'minecraft:generic_9x3', slots: [] };
+  h.emit('containerState', chest);
+  h.key('KeyP');
+  h.advance(45_000);
+  h.emit('position', { pos: { x: 7, y: 64, z: 1 } });
+  assert.equal(h.menu.hidden, false);
+  assert.match(h.label.textContent, /已固定/);
+  h.key('KeyP');
+  h.advance(15_000);
+  assert.equal(h.menu.hidden, true);
+  h.key('KeyP');
+  assert.equal(h.menu.hidden, false);
+  h.key('KeyE');
   assert.equal(h.menu.hidden, true);
 });
 

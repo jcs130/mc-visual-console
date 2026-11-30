@@ -143,6 +143,7 @@ to{background-position:128px -128px,-120% 0}
 .corti-inventory-toggle kbd{font:11px monospace;opacity:.8}
 .corti-menu{top:50%;left:50%;z-index:40;max-width:calc(100vw - 16px);max-height:calc(100vh - 16px);transform:translate(-50%,-50%);overflow:auto;padding:8px;background:#14242cec;border:1px solid #b8c8bb;border-radius:8px;box-shadow:0 10px 45px #000b;pointer-events:auto}
 .corti-menu[hidden]{display:none}
+body[data-viewer-container-ready=true] #corti-server-screen[data-kind=menu]{display:none!important}
 .corti-interaction{position:fixed;z-index:36;left:50%;top:46%;transform:translate(-50%,-50%);width:min(340px,82vw);max-height:52vh;box-sizing:border-box;overflow:hidden;padding:12px 15px;border:1px solid #acbcaf;border-radius:6px;background:#15222bf0;color:#f9f5e5;box-shadow:0 9px 35px #0009;font:14px/1.45 system-ui;pointer-events:none}
 .corti-interaction[hidden],body[data-interaction-view=true] .corti-server-screen[data-kind=book]{display:none}
 .corti-interaction[data-kind^=book-]{background:#efe1bde8;color:#392818;border-color:#866848}
@@ -615,6 +616,7 @@ body[data-viewer-layout=docked]{--viewer-rail-width:220px;--viewer-top:60px;--vi
 .viewer-display-actions{display:flex;gap:4px;flex-wrap:wrap;border-top:1px solid var(--viewer-line);margin-top:12px;padding-top:12px}
 .viewer-rail{position:fixed;z-index:9;top:max(var(--viewer-top),calc(var(--viewer-toolbar-bottom,0px) + 8px));bottom:120px;width:var(--viewer-rail-width);display:flex;flex-direction:column;gap:8px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#738d8b50 transparent;pointer-events:none}
 .viewer-rail-left{left:var(--viewer-gap)}.viewer-rail-right{right:var(--viewer-gap)}
+body[data-view-mode=first][data-viewer-layout=docked] .viewer-rail-left{bottom:max(120px,30vh)}
 .viewer-rail>*{position:relative!important;inset:auto!important;transform:none!important;flex:none;box-sizing:border-box;width:100%!important;max-width:none!important;margin:0!important;max-height:none!important;background:var(--viewer-surface);border:1px solid var(--viewer-line);border-radius:8px;padding:10px;box-shadow:0 3px 12px #0003;pointer-events:auto}
 .viewer-rail>[hidden]{display:none!important}
 .viewer-rail .corti-minimap{padding:8px}

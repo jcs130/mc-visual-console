@@ -35,6 +35,11 @@ const cortiAbilityIcons = Object.freeze({
 let cortiMapDrawAt = 0;
 let cortiMenuSignature = '';
 let cortiDismissedWindowId = null;
+let cortiContainerPreview = null;
+let cortiContainerTimer = null;
+const cortiContainerIdleMs = 15_000;
+const cortiContainerMaxMs = 30_000;
+const cortiContainerTravel = 4;
 let cortiCombatUntil = 0;
 let cortiCombatTimer = null;
 let cortiInventoryPlayerPreview = null;
@@ -43,6 +48,7 @@ let cortiViewerSessionAt = 0;
 
 function cortiResetViewerPanels(clearSubject = false) {
   cortiCancelInventoryPreview(false);
+  cortiClearContainerPreview();
   cortiPanelWindow = null; cortiInventoryOpen = false; cortiDismissedWindowId = null;
   cortiWindowSamples = [];
   cortiAnvilName = null;
@@ -209,38 +215,43 @@ function cortiInstallPanels(socket) {
   if (skillsRoot) cortiInstallAbilityControls(skillsRoot);
   const button = document.getElementById('corti-inventory-toggle');
   const menu = document.getElementById('corti-menu');
+  if (menu) document.body.dataset.viewerContainerReady = 'true';
   button?.addEventListener('click', () => {
     cortiCancelInventoryPreview(false);
     cortiInventoryOpen = !cortiInventoryOpen;
     cortiRenderMenu();
   });
-  menu?.querySelector('[data-menu-close]')?.addEventListener('click', () => {
-    cortiCancelInventoryPreview(false);
-    cortiInventoryOpen = false;
-    cortiDismissedWindowId = cortiPanelWindow?.id ?? null;
-    menu.hidden = true;
-    cortiSyncInventoryPlayerPreview();
-  });
+  menu?.querySelector('[data-menu-close]')?.addEventListener('click', cortiDismissContainerMenu);
   window.addEventListener('keydown', (event) => {
-    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+    if (event.defaultPrevented || event.repeat || event.altKey || event.ctrlKey || event.metaKey ||
+        document.activeElement?.isContentEditable ||
         /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName || '')) return;
     if (event.code === 'KeyE') {
-      cortiCancelInventoryPreview(false);
-      cortiInventoryOpen = !cortiInventoryOpen;
-      cortiRenderMenu();
+      if (cortiPanelWindow && !menu?.hidden) cortiDismissContainerMenu();
+      else {
+        cortiCancelInventoryPreview(false);
+        cortiInventoryOpen = !cortiInventoryOpen;
+        cortiRenderMenu();
+      }
       event.preventDefault();
     } else if (event.code === 'Escape' && menu && !menu.hidden) {
-      cortiCancelInventoryPreview(false);
-      cortiInventoryOpen = false;
-      cortiDismissedWindowId = cortiPanelWindow?.id ?? null;
-      menu.hidden = true;
-      cortiSyncInventoryPlayerPreview();
+      cortiDismissContainerMenu();
+      event.preventDefault();
+    } else if (event.code === 'KeyP' && cortiPanelWindow && cortiContainerPreview) {
+      const now = performance.now();
+      cortiContainerPreview.pinned = !cortiContainerPreview.pinned;
+      cortiContainerPreview.openedAt = cortiContainerPreview.changedAt = now;
+      cortiContainerPreview.origin = cortiViewerPosition(cortiPanelAvatar?.entity?.pos ?? latestPosition?.pos);
+      cortiDismissedWindowId = null;
+      cortiScheduleContainerTimeout();
+      cortiRenderMenu();
       event.preventDefault();
     }
   });
   socket.on('avatarState', (state) => {
     cortiPanelAvatar = state;
     const position = state?.entity?.pos;
+    cortiCheckContainerTravel(position);
     if (cortiClosedWindowPosition && position && Math.hypot(position.x - cortiClosedWindowPosition.x,
         position.y - cortiClosedWindowPosition.y, position.z - cortiClosedWindowPosition.z) > 1.75) {
       cortiCancelInventoryPreview();
@@ -253,6 +264,7 @@ function cortiInstallPanels(socket) {
       cortiDrawMinimap();
     }
   });
+  socket.on('position', (state) => cortiCheckContainerTravel(state?.pos));
   socket.on('containerState', cortiContainerState);
   socket.on('viewerInteraction', frame => {
     const name = frame?.kind === 'rename' && typeof frame.name === 'string' ? frame.name : null;
@@ -260,8 +272,6 @@ function cortiInstallPanels(socket) {
     cortiAnvilName = name;
     if (String((cortiPanelWindow ?? cortiClosedCraftingWindow)?.type).replace(/^minecraft:/, '') === 'anvil') cortiRenderMenu();
   });
-  // Movement is not a server window-close receipt. Keep the actual window
-  // until its lifecycle ends or this browser explicitly dismisses it.
   socket.on('agentVisualization', () => {
     const frame = typeof agentVisualization !== 'undefined' ? agentVisualization.snapshot() : null;
     cortiInventoryOperationPreview(frame);
@@ -271,7 +281,7 @@ function cortiInstallPanels(socket) {
     const key = state?.attached ? `${state.playerUuid}:${state.entityId}:${state.worldUuid}` : '';
     if (key !== cortiViewerSessionKey || !state?.attached) cortiResetViewerPanels(true);
     cortiViewerSessionKey = key;
-    if (!state?.windowOpen && cortiPanelWindow) {
+    if (state?.windowOpen === false && cortiPanelWindow) {
       cortiContainerState(null);
     }
     document.body.dataset.observedPlayer = state?.attached ? state.playerName : '';
@@ -285,12 +295,17 @@ function cortiInstallPanels(socket) {
   });
   window.addEventListener('pagehide', (event) => {
     cortiCancelInventoryPreview();
+    if (cortiContainerTimer !== null) clearTimeout(cortiContainerTimer);
+    cortiContainerTimer = null;
     if (event.persisted) cortiSceneMap?.reset();
     else cortiSceneMap?.dispose();
     if (event.persisted) cortiInventoryPlayerPreview?.reset();
     else cortiInventoryPlayerPreview?.dispose();
   });
-  window.addEventListener('pageshow', () => cortiSyncInventoryPlayerPreview());
+  window.addEventListener('pageshow', () => {
+    cortiScheduleContainerTimeout();
+    cortiSyncInventoryPlayerPreview();
+  });
   for (const eventName of ['entityDamage', 'tacticalAttack', 'combatFeedback']) {
     socket.on(eventName, (event) => {
       if (eventName === 'entityDamage' && event?.isSelf !== true) return;
@@ -390,6 +405,50 @@ function cortiCancelInventoryPreview(render = true) {
   if (render) cortiRenderMenu();
 }
 
+function cortiViewerPosition(pos) {
+  if (!pos || ![pos.x, pos.y, pos.z].every(Number.isFinite)) return null;
+  return { x: pos.x, y: pos.y, z: pos.z };
+}
+
+function cortiClearContainerPreview() {
+  if (cortiContainerTimer !== null) clearTimeout(cortiContainerTimer);
+  cortiContainerTimer = null;
+  cortiContainerPreview = null;
+}
+
+function cortiDismissContainerMenu() {
+  cortiCancelInventoryPreview(false);
+  cortiInventoryOpen = false;
+  cortiDismissedWindowId = cortiPanelWindow?.id ?? null;
+  if (cortiContainerPreview) cortiContainerPreview.pinned = false;
+  cortiScheduleContainerTimeout();
+  cortiRenderMenu();
+}
+
+function cortiScheduleContainerTimeout() {
+  if (cortiContainerTimer !== null) clearTimeout(cortiContainerTimer);
+  cortiContainerTimer = null;
+  const preview = cortiContainerPreview;
+  const id = cortiPanelWindow?.id;
+  if (!preview || id == null || preview.pinned || id === cortiDismissedWindowId) return;
+  const deadline = Math.min(preview.changedAt + cortiContainerIdleMs, preview.openedAt + cortiContainerMaxMs);
+  cortiContainerTimer = setTimeout(() => {
+    cortiContainerTimer = null;
+    if (cortiContainerPreview === preview && cortiPanelWindow?.id === id) cortiDismissContainerMenu();
+  }, Math.max(0, deadline - performance.now()));
+}
+
+function cortiCheckContainerTravel(value) {
+  const preview = cortiContainerPreview;
+  if (!preview || preview.pinned || cortiPanelWindow?.id === cortiDismissedWindowId) return;
+  const pos = cortiViewerPosition(value);
+  if (!pos) return;
+  const origin = preview.origin ??= pos;
+  if (Math.hypot(pos.x - origin.x, pos.y - origin.y, pos.z - origin.z) > cortiContainerTravel) {
+    cortiDismissContainerMenu();
+  }
+}
+
 function cortiContainerState(state) {
   const previous = cortiPanelWindow;
   cortiPanelWindow = state && typeof state === 'object' ? state : null;
@@ -398,6 +457,15 @@ function cortiContainerState(state) {
     if (state.id !== previous?.id) {
       cortiWindowStartedAt = performance.now();
       cortiWindowSamples = [];
+      cortiDismissedWindowId = null;
+      cortiContainerPreview = { openedAt: cortiWindowStartedAt, changedAt: cortiWindowStartedAt,
+        origin: cortiViewerPosition(cortiPanelAvatar?.entity?.pos ?? latestPosition?.pos), pinned: false };
+    }
+    const visualKey = JSON.stringify([state.slots, state.properties, state.furnace, state.trades]);
+    if (cortiContainerPreview && cortiContainerPreview.visualKey !== visualKey) {
+      cortiContainerPreview.visualKey = visualKey;
+      cortiContainerPreview.changedAt = performance.now();
+      cortiScheduleContainerTimeout();
     }
     const type = String(state.type || '').replace(/^minecraft:/, '');
     if (cortiReplayStations.has(type) && Array.isArray(state.slots) && Number.isInteger(state.inventoryStart)) {
@@ -410,6 +478,7 @@ function cortiContainerState(state) {
       }
     }
   } else if (previous) {
+    cortiClearContainerPreview();
     const dismissed = cortiDismissedWindowId === previous.id;
     cortiCancelInventoryPreview(false);
     const type = String(previous.type || '').replace(/^minecraft:/, '');
@@ -482,9 +551,9 @@ function cortiRenderMenu() {
   const root = document.getElementById('corti-menu');
   if (!root) return;
   const closedCrafting = !cortiPanelWindow && !cortiInventoryOpen && cortiClosedCraftingWindow;
-  const container = cortiPanelWindow || closedCrafting;
-  if ((!container && !cortiInventoryOpen && !cortiIdleInventoryOpen) ||
-      (container && cortiDismissedWindowId === container.id && !cortiInventoryOpen)) {
+  const activeContainer = cortiPanelWindow?.id === cortiDismissedWindowId ? null : cortiPanelWindow;
+  const container = activeContainer || closedCrafting;
+  if (!container && !cortiInventoryOpen && !cortiIdleInventoryOpen) {
     root.hidden = true;
     cortiSyncInventoryPlayerPreview();
     return;
@@ -496,18 +565,22 @@ function cortiRenderMenu() {
   root.dataset.inventorySource = source;
   root.dataset.compact = String(performance.now() < cortiCombatUntil);
   const containerType = String(container?.type || '').replace(/^minecraft:/, '');
-  const signature = JSON.stringify([source, container || cortiPanelAvatar?.inventory || [],
+  const pinned = Boolean(activeContainer && cortiContainerPreview?.pinned);
+  const signature = JSON.stringify([source, pinned, container || cortiPanelAvatar?.inventory || [],
     containerType === 'anvil' ? cortiAnvilName : null]);
   const wasHidden = root.hidden;
   root.hidden = false;
   if (!wasHidden && signature === cortiMenuSignature) { cortiSyncInventoryPlayerPreview(); return; }
   cortiMenuSignature = signature;
-  const minecraftTitle = { 'container.repair': '铁砧', 'container.crafting': '工作台' };
+  const minecraftTitle = { 'container.repair': '铁砧', 'container.crafting': '工作台',
+    'container.chest': '箱子', 'container.chestDouble': '大箱子', 'container.enderchest': '末影箱',
+    'container.barrel': '木桶', 'container.shulkerBox': '潜影盒' };
   root.querySelector('[data-menu-title]').textContent = Object.hasOwn(minecraftTitle, container?.title)
     ? minecraftTitle[container.title] : container?.title || '背包';
   root.querySelector('[data-menu-source]').textContent = source === 'closed-crafting' ? '刚才的合成窗口 · 已关闭 · 只读'
-    : closedCrafting ? '刚才的操作 · 窗口已关闭' : container ? '游戏窗口 · 只读'
+    : closedCrafting ? '刚才的操作 · 窗口已关闭' : container ? '游戏窗口 · 只读' + (pinned ? ' · 已固定' : '')
     : source === 'idle' ? '待机预览 · 只读' : source === 'operation' ? '物品操作已发送 · 只读' : '玩家物品 · 只读';
+  root.querySelector('[data-menu-source]').title = activeContainer ? 'P 固定或取消固定，Esc 收起' : '';
   const target = root.querySelector('[data-menu-body]');
   cortiInventoryPlayerPreview?.setVisible(false);
   target.replaceChildren();

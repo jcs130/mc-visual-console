@@ -34,7 +34,7 @@ export function installViewerLayout({document, window, photo = false, overlay = 
   const right = make('aside', 'viewer-rail viewer-rail-right', document.body); roots.push(right);
   const rightPanels = ['corti-server-stats', 'corti-skills', 'agent-intent', 'agent-activity'];
   // The floating operations panel intersects the offhand's lower-left render pass.
-  if (firstPerson) rightPanels.push('agent-operations');
+  if (firstPerson) rightPanels.push('agent-operations', 'corti-server-screen');
   rightPanels.push('agent-route-map', 'agent-presentation', 'native-live-inspector');
   const previousToolbarBottom=document.body.style.getPropertyValue?.('--viewer-toolbar-bottom')??'';
   let toolbarBottom=null;
