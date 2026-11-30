@@ -8,6 +8,7 @@ import {withOriginalBlockEntityModels} from './viewer-original-block-entities.mj
 import {withIntentionalEmptyModels} from './viewer-empty-models.mjs';
 import {originalArmorTextures} from './viewer-armor-textures.mjs';
 import {patchOriginalWorldBanners,verifyOriginalWorldBannerTextures} from './minecraft-viewer-banner-patch.mjs';
+import {patchRendererSheep,verifySheepTextures} from './minecraft-viewer-sheep-patch.mjs';
 /** Build the portable modern viewer source against Minecraft 1.20.6 data. */
 import { createRequire } from 'node:module'
 import { createHash } from 'node:crypto'
@@ -78,6 +79,7 @@ if (animationManifest && (animationManifest.minecraftVersion !== version || anim
 const armorTextures = await originalArmorTextures(outputRoot,version)
 assertViewerVersion(version)
 await verifyOriginalWorldBannerTextures(outputRoot,version)
+await verifySheepTextures(outputRoot,version)
 if (!/^[a-f0-9]{64}$/.test(sourceManifest.clientJarSha256 ?? '')) {
   throw Error('请先从匹配版本的原版客户端 JAR 导出资源')
 }
@@ -311,7 +313,7 @@ const buildResult = await build({
           loader: 'js', resolveDir: path.dirname(file) }
       })
       context.onLoad({ filter: /[\\/]minecraft-renderer[\\/]dist[\\/]minecraft-renderer\.js$/ }, async ({ path: file }) => {
-        let original = patchViewerQueueGate(await readFile(file, 'utf8'))
+        let original = patchRendererSheep(patchViewerQueueGate(await readFile(file, 'utf8')), version)
         // These are the legacy geometry's default texture keys. Leave explicit server overrides intact.
         if (version === '1.21.11') {
           for (const animal of ['pig', 'cow']) {

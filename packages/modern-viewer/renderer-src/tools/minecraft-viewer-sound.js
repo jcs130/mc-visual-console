@@ -132,8 +132,10 @@ function cortiInstallWorldSound(socket) {
   const AudioContextClass = window.AudioContext || window.webkitAudioContext;
   const loadPreference = (key, fallback) => { try { return localStorage.getItem(key) ?? fallback; } catch { return fallback; } };
   const savePreference = (key, value) => { try { localStorage.setItem(key, value); } catch { /* session only */ } };
-  let enabled = loadPreference('corti-viewer-sound', 'on') !== 'off';
-  let musicEnabled = loadPreference('corti-viewer-music', 'on') !== 'off';
+  const savedEffects = loadPreference('corti-viewer-sound', null);
+  const savedMusic = loadPreference('corti-viewer-music', null);
+  let enabled = savedEffects !== 'off';
+  let musicEnabled = savedMusic !== 'off';
   let musicSource = loadPreference('mc-viewer-music-source', 'vanilla');
   if (!['vanilla', 'custom', 'off'].includes(musicSource)) musicSource = 'vanilla';
   const volumes = { master: 0.7, effects: 0.8, music: 0.35, records: 1, weather: 0.75,
@@ -403,8 +405,8 @@ function cortiInstallWorldSound(socket) {
     nextMusicAt = Infinity;
     clearTimeout(foregroundTimer); foregroundTimer = null; foreground = { speech: false, music: false }; mixer();
   };
-  const resume = async () => {
-    if (disposed || !AudioContextClass || !hasGesture || (!enabled && !musicEnabled)) return;
+  const resume = async ({ restorePreference = false } = {}) => {
+    if (disposed || !AudioContextClass || (!hasGesture && !restorePreference) || (!enabled && !musicEnabled)) return;
     try {
       if (!context) {
         context = new AudioContextClass();
@@ -820,7 +822,15 @@ function cortiInstallWorldSound(socket) {
   void fetch('/sounds/manifest.json', { cache: 'no-cache' }).then(response => response.ok ? response.json() : null).then(value => {
     if (disposed) return;
     if (value?.minecraftVersion === cortiAudioMinecraftVersion && value.events && /^[a-f0-9]{40}$/.test(value.assetIndexSha1 || '')
-      && /^[a-f0-9]{40}$/.test(value.soundsJsonSha1 || '')) { manifest = value; void reloadCatalog(); }
+      && /^[a-f0-9]{40}$/.test(value.soundsJsonSha1 || '')) {
+      manifest = value;
+      void reloadCatalog();
+      // Ask Web Audio to restore an explicit choice after reload. The browser
+      // can still require a gesture; the sound controls show it while suspended.
+      if ((enabled && savedEffects === 'on') || (musicEnabled && musicSource !== 'off' && savedMusic === 'on')) {
+        void resume({ restorePreference: true });
+      }
+    }
     else lastAudioError = `缺少匹配的本地 ${cortiAudioMinecraftVersion} 声音资源`;
     update();
   }).catch(() => { if (!disposed) { lastAudioError = '无法读取本地声音资源'; update(); } });
