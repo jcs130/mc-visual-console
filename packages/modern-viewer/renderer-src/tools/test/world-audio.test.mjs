@@ -112,6 +112,31 @@ test('audio waits for a browser gesture and preserves vanilla high pitch and zer
   view.close();
 });
 
+test('refresh restores explicitly selected game audio when the browser permits it', async () => {
+  const view = fixture({ storage: { 'corti-viewer-sound': 'on', 'corti-viewer-music': 'off' } }); await view.ready();
+  assert.equal(view.contexts.length, 1);
+  assert.equal(view.api.state().unlocked, true);
+  assert.equal(view.api.state().musicEnabled, false);
+  assert.equal(await view.api.play({ name: 'entity.zombie.hurt', volume: 1 }), true);
+  assert.equal(view.starts.length, 1);
+  view.close();
+});
+
+test('refresh honors mute and keeps an explicit unlock when the browser suspends saved audio', async () => {
+  const muted = fixture({ storage: { 'corti-viewer-sound': 'off', 'corti-viewer-music': 'off' } }); await muted.ready();
+  assert.equal(muted.contexts.length, 0);
+  muted.close();
+  const options = { storage: { 'corti-viewer-sound': 'on', 'corti-viewer-music': 'off' }, denyUnlock: true };
+  const view = fixture(options); await view.ready();
+  assert.equal(view.api.state().unlocked, false);
+  assert.equal(view.button.textContent, '音效 点击开启');
+  assert.equal(view.starts.length, 0);
+  options.denyUnlock = false; view.button.emit('click'); await flush();
+  assert.equal(view.api.state().unlocked, true);
+  assert.equal(view.api.state().soundEnabled, true);
+  view.close();
+});
+
 test('effects-only distribution keeps effects and reports optional music as not installed', async () => {
   const manifest = sampleManifest(); manifest.audioProfile = 'effects-only';
   for (const name of Object.keys(manifest.events)) if (name.startsWith('music.') || name.startsWith('music_disc.')) delete manifest.events[name];
