@@ -7,15 +7,14 @@ let cortiIdleInventoryTimer = null;
 let cortiInventoryPreviewSource = 'idle';
 let cortiInventoryOperationKey = null;
 let cortiAnvilName = null;
-let cortiClosedCraftingWindow = null;
-let cortiClosedCraftingTimer = null;
-let cortiClosedWindowStep = null;
-let cortiClosedWindowPosition = null;
-let cortiWindowStartedAt = 0;
-let cortiWindowSamples = [];
+let cortiClosedWindow = null;
+let cortiWindowHistory = null;
 const cortiReplayStations = new Set(['crafting', 'crafting_table', 'anvil', 'smithing', 'grindstone',
   'furnace', 'blast_furnace', 'smoker', 'enchantment', 'enchanting_table', 'brewing_stand', 'stonecutter',
   'loom', 'cartography_table', 'merchant', 'villager']);
+const cortiCraftingWindows = new Set(['crafting', 'crafting_table', 'crafter_3x3']);
+const cortiStorageWindows = /^(generic_9x[1-6]|generic_3x3|shulker_box|chest|barrel|hopper|dispenser|dropper)$/;
+const cortiWindowType = state => String(state?.type || '').replace(/^minecraft:/, '');
 let cortiPanelMap = null;
 let cortiSceneMap = null;
 const cortiMapCells = new Map();
@@ -50,7 +49,7 @@ function cortiResetViewerPanels(clearSubject = false) {
   cortiCancelInventoryPreview(false);
   cortiClearContainerPreview();
   cortiPanelWindow = null; cortiInventoryOpen = false; cortiDismissedWindowId = null;
-  cortiWindowSamples = [];
+  cortiWindowHistory = null;
   cortiAnvilName = null;
   cortiInventoryOperationKey = null;
   cortiMenuSignature = ''; cortiInventoryPlayerPreview?.reset();
@@ -121,6 +120,7 @@ const cortiMenuLayouts = Object.freeze({
   stonecutter: { texture: 'stonecutter', slots: [[20, 33], [143, 33]] },
 });
 const cortiMenuLayoutCss = `.corti-menu-background-slice{position:absolute;left:0;width:352px;background-size:512px 512px;background-repeat:no-repeat;pointer-events:none}
+  .corti-menu-slot[data-operation-changed="true"]{outline:2px solid #f7d779;outline-offset:-2px;background-color:#ffdc5c36}
   .corti-trade-list{position:absolute;left:8px;top:32px;width:184px;height:280px;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#9d9d9d #5e5e5e}
   .corti-trade-row{position:relative;height:40px;box-sizing:border-box;border:1px solid #8e8e8e;background:#999;box-shadow:inset 1px 1px #d7d7d7}
   .corti-trade-row:nth-child(even){background:#898989}
@@ -249,11 +249,16 @@ function cortiInstallPanels(socket) {
     }
   });
   socket.on('avatarState', (state) => {
+    const previousEntity = cortiPanelAvatar?.entity;
     cortiPanelAvatar = state;
+    if (previousEntity && state?.entity && (state.entity.id !== previousEntity.id || state.entity.uuid !== previousEntity.uuid)) {
+      cortiResetViewerPanels();
+    }
     const position = state?.entity?.pos;
     cortiCheckContainerTravel(position);
-    if (cortiClosedWindowPosition && position && Math.hypot(position.x - cortiClosedWindowPosition.x,
-        position.y - cortiClosedWindowPosition.y, position.z - cortiClosedWindowPosition.z) > 1.75) {
+    const replayPosition = cortiClosedWindow?.position;
+    if (replayPosition && position && Math.hypot(position.x - replayPosition.x,
+        position.y - replayPosition.y, position.z - replayPosition.z) > 1.75) {
       cortiCancelInventoryPreview();
     }
     cortiRenderMana();
@@ -270,7 +275,7 @@ function cortiInstallPanels(socket) {
     const name = frame?.kind === 'rename' && typeof frame.name === 'string' ? frame.name : null;
     if (cortiAnvilName === name) return;
     cortiAnvilName = name;
-    if (String((cortiPanelWindow ?? cortiClosedCraftingWindow)?.type).replace(/^minecraft:/, '') === 'anvil') cortiRenderMenu();
+    if (cortiWindowType(cortiPanelWindow ?? cortiClosedWindow?.frame.state) === 'anvil') cortiRenderMenu();
   });
   socket.on('agentVisualization', () => {
     const frame = typeof agentVisualization !== 'undefined' ? agentVisualization.snapshot() : null;
@@ -396,12 +401,10 @@ function cortiCancelInventoryPreview(render = true) {
   cortiIdleInventoryOpen = false;
   if (cortiIdleInventoryTimer !== null) clearTimeout(cortiIdleInventoryTimer);
   cortiIdleInventoryTimer = null;
-  cortiClosedCraftingWindow = null;
-  cortiClosedWindowPosition = null;
-  if (cortiClosedWindowStep !== null) clearTimeout(cortiClosedWindowStep);
-  cortiClosedWindowStep = null;
-  if (cortiClosedCraftingTimer !== null) clearTimeout(cortiClosedCraftingTimer);
-  cortiClosedCraftingTimer = null;
+  if (cortiClosedWindow) {
+    for (const timer of cortiClosedWindow.timers) clearTimeout(timer);
+    cortiClosedWindow = null;
+  }
   if (render) cortiRenderMenu();
 }
 
@@ -449,16 +452,85 @@ function cortiCheckContainerTravel(value) {
   }
 }
 
+function cortiWindowFrame(state) {
+  if (!Array.isArray(state.slots) || !Number.isInteger(state.inventoryStart) ||
+      state.inventoryStart < 1 || state.inventoryStart > state.slots.length) return null;
+  const slotKeys = Array.from(state.slots, slot => slot ? JSON.stringify([slot.name, slot.count,
+    slot.customName, slot.damage, slot.enchanted, slot.customModelData, slot.itemModel]) : '');
+  return { state, slotKeys, key: JSON.stringify(slotKeys) };
+}
+
+function cortiObserveWindow(state, type) {
+  const at = performance.now();
+  if (!cortiWindowHistory || cortiWindowHistory.id !== state.id || cortiWindowHistory.type !== type) {
+    cortiWindowHistory = { id: state.id, type, openedAt: at, changedAt: null, first: null, last: null, crafted: null };
+  }
+  if (!cortiCraftingWindows.has(type) && !cortiStorageWindows.test(type) && !cortiReplayStations.has(type)) return;
+  const frame = cortiWindowFrame(state);
+  const history = cortiWindowHistory;
+  if (!frame || history.last?.key === frame.key) return;
+  if (history.last) history.changedAt = at;
+  history.first ??= frame;
+  history.last = frame;
+  const resultSlot = type === 'crafter_3x3' ? 9 : 0;
+  if (cortiCraftingWindows.has(type) && state.slots[resultSlot]) history.crafted = frame;
+}
+
+function cortiReplayClosedWindow(history) {
+  if (!history?.last) return;
+  const { first, last, crafted, openedAt, changedAt, type } = history;
+  const craft = cortiCraftingWindows.has(type);
+  const storage = cortiStorageWindows.test(type);
+  const fast = performance.now() - openedAt < 1_800;
+  const changed = first.key !== last.key;
+  const showRecentChange = changed && changedAt !== null && performance.now() - changedAt < 650;
+  if (!craft && !fast && !showRecentChange) return;
+
+  const pos = cortiPanelAvatar?.entity?.pos;
+  const steps = [{ at: 0, frame: last, phase: 'after' }];
+  if (crafted && crafted.key !== last.key) {
+    steps[0] = { at: 0, frame: crafted, phase: 'operation' };
+    if (crafted.key !== first.key) {
+      steps.unshift({ at: 0, frame: first, phase: 'before' });
+      steps[1].at = 550;
+    }
+    steps.push({ at: 1_400, frame: last, phase: 'after' });
+  } else if (changed && (fast || craft)) {
+    steps.unshift({ at: 0, frame: first, phase: 'before' });
+    steps[1].at = craft && crafted ? 550 : 650;
+    if (craft && crafted) steps[1].phase = 'operation';
+  } else if (crafted) steps[0].phase = 'operation';
+
+  const replay = { ...steps[0], timers: [], position: pos ? { x: pos.x, y: pos.y, z: pos.z } : null,
+    source: craft ? 'closed-crafting' : storage ? 'closed-container' : 'closed-workstation',
+    changedSlots: new Set() };
+  const show = ({ frame, phase }, render) => {
+    if (cortiClosedWindow !== replay) return;
+    replay.frame = frame;
+    replay.phase = phase;
+    replay.changedSlots = phase === 'before' ? new Set() : new Set(frame.slotKeys.flatMap((key, index) =>
+      key !== first.slotKeys[index] || phase === 'operation' && craft && index === (type === 'crafter_3x3' ? 9 : 0) ? [index] : []));
+    if (render) cortiRenderMenu();
+  };
+  cortiClosedWindow = replay;
+  show(steps[0], false);
+  for (const step of steps.slice(1)) replay.timers.push(setTimeout(() => show(step, true), step.at));
+  const hold = craft || changed && fast ? 2_400 : changed ? 1_250 : 1_100;
+  replay.timers.push(setTimeout(() => {
+    if (cortiClosedWindow === replay) cortiCancelInventoryPreview();
+  }, hold));
+}
+
 function cortiContainerState(state) {
   const previous = cortiPanelWindow;
   cortiPanelWindow = state && typeof state === 'object' ? state : null;
   if (cortiPanelWindow) {
     cortiCancelInventoryPreview(false);
-    if (state.id !== previous?.id) {
-      cortiWindowStartedAt = performance.now();
-      cortiWindowSamples = [];
+    const type = cortiWindowType(state);
+    if (state.id !== previous?.id || type !== cortiWindowType(previous)) {
+      const openedAt = performance.now();
       cortiDismissedWindowId = null;
-      cortiContainerPreview = { openedAt: cortiWindowStartedAt, changedAt: cortiWindowStartedAt,
+      cortiContainerPreview = { openedAt, changedAt: openedAt,
         origin: cortiViewerPosition(cortiPanelAvatar?.entity?.pos ?? latestPosition?.pos), pinned: false };
     }
     const visualKey = JSON.stringify([state.slots, state.properties, state.furnace, state.trades]);
@@ -467,47 +539,22 @@ function cortiContainerState(state) {
       cortiContainerPreview.changedAt = performance.now();
       cortiScheduleContainerTimeout();
     }
-    const type = String(state.type || '').replace(/^minecraft:/, '');
-    if (cortiReplayStations.has(type) && Array.isArray(state.slots) && Number.isInteger(state.inventoryStart)) {
-      const slots = state.slots.slice(0, state.inventoryStart);
-      const key = JSON.stringify(slots.map(slot => slot && [slot.name, slot.count, slot.customName]));
-      if (slots.some(Boolean) && key !== cortiWindowSamples.at(-1)?.key) {
-        const frame = { key, state };
-        if (cortiWindowSamples.length < 2) cortiWindowSamples.push(frame);
-        else cortiWindowSamples[1] = frame;
-      }
-    }
+    cortiObserveWindow(state, type);
   } else if (previous) {
     cortiClearContainerPreview();
     const dismissed = cortiDismissedWindowId === previous.id;
     cortiCancelInventoryPreview(false);
-    const type = String(previous.type || '').replace(/^minecraft:/, '');
-    const craft = ['crafting', 'crafting_table'].includes(type);
-    if (!dismissed && !cortiInventoryOpen && performance.now() >= cortiCombatUntil &&
-        (craft || (cortiReplayStations.has(type) && cortiWindowSamples.length > 0 && performance.now() - cortiWindowStartedAt < 1800))) {
-      // Only replay slot snapshots actually received before the server close.
-      const [first, last] = cortiWindowSamples;
-      cortiClosedCraftingWindow = first?.state ?? previous;
-      const pos = cortiPanelAvatar?.entity?.pos;
-      cortiClosedWindowPosition = pos ? { x: pos.x, y: pos.y, z: pos.z } : null;
-      if (last) {
-        cortiClosedWindowStep = setTimeout(() => {
-          cortiClosedWindowStep = null;
-          cortiClosedCraftingWindow = last.state;
-          cortiRenderMenu();
-        }, 700);
-      }
-      cortiClosedCraftingTimer = setTimeout(() => {
-        cortiCancelInventoryPreview();
-      }, 2400);
+    if (!dismissed && !cortiInventoryOpen && performance.now() >= cortiCombatUntil) {
+      cortiReplayClosedWindow(cortiWindowHistory);
     }
-    cortiWindowSamples = [];
+    cortiWindowHistory = null;
   }
   if (!cortiPanelWindow || cortiPanelWindow.id !== previous?.id) cortiDismissedWindowId = null;
-  if (cortiPanelWindow || previous || cortiInventoryOpen || cortiClosedCraftingWindow) cortiRenderMenu();
+  if (cortiPanelWindow || previous || cortiInventoryOpen || cortiClosedWindow) cortiRenderMenu();
 }
 
 function cortiInventoryPreview(event) {
+  if (cortiClosedWindow) return;
   cortiCancelInventoryPreview(false);
   if (event?.open === true && !cortiInventoryOpen && !cortiPanelWindow &&
       performance.now() >= cortiCombatUntil) {
@@ -550,23 +597,24 @@ function cortiInventoryOperationPreview(frame) {
 function cortiRenderMenu() {
   const root = document.getElementById('corti-menu');
   if (!root) return;
-  const closedCrafting = !cortiPanelWindow && !cortiInventoryOpen && cortiClosedCraftingWindow;
   const activeContainer = cortiPanelWindow?.id === cortiDismissedWindowId ? null : cortiPanelWindow;
-  const container = activeContainer || closedCrafting;
+  const replay = !cortiPanelWindow && !cortiInventoryOpen ? cortiClosedWindow : null;
+  const container = activeContainer ?? replay?.frame.state;
   if (!container && !cortiInventoryOpen && !cortiIdleInventoryOpen) {
     root.hidden = true;
+    delete root.dataset.windowReplayPhase;
     cortiSyncInventoryPlayerPreview();
     return;
   }
-  const closedType = String(closedCrafting?.type || '').replace(/^minecraft:/, '');
-  const source = closedCrafting ? (['crafting', 'crafting_table'].includes(closedType) ? 'closed-crafting' : 'closed-workstation')
-    : container ? 'container' : cortiInventoryOpen ? 'manual' : cortiInventoryPreviewSource;
+  const source = replay?.source ?? (container ? 'container' : cortiInventoryOpen ? 'manual' : cortiInventoryPreviewSource);
+  if (replay) root.dataset.windowReplayPhase = replay.phase;
+  else delete root.dataset.windowReplayPhase;
   root.dataset.windowId = String(container?.id ?? 0);
   root.dataset.inventorySource = source;
   root.dataset.compact = String(performance.now() < cortiCombatUntil);
-  const containerType = String(container?.type || '').replace(/^minecraft:/, '');
+  const containerType = cortiWindowType(container);
   const pinned = Boolean(activeContainer && cortiContainerPreview?.pinned);
-  const signature = JSON.stringify([source, pinned, container || cortiPanelAvatar?.inventory || [],
+  const signature = JSON.stringify([source, pinned, replay?.phase, container || cortiPanelAvatar?.inventory || [],
     containerType === 'anvil' ? cortiAnvilName : null]);
   const wasHidden = root.hidden;
   root.hidden = false;
@@ -578,7 +626,8 @@ function cortiRenderMenu() {
   root.querySelector('[data-menu-title]').textContent = Object.hasOwn(minecraftTitle, container?.title)
     ? minecraftTitle[container.title] : container?.title || '背包';
   root.querySelector('[data-menu-source]').textContent = source === 'closed-crafting' ? '刚才的合成窗口 · 已关闭 · 只读'
-    : closedCrafting ? '刚才的操作 · 窗口已关闭' : container ? '游戏窗口 · 只读' + (pinned ? ' · 已固定' : '')
+    : source === 'closed-container' ? (replay.phase === 'before' ? '箱内原状 · 只读' : '操作后的箱子 · 只读')
+    : replay ? '刚才的操作 · 窗口已关闭' : container ? '游戏窗口 · 只读' + (pinned ? ' · 已固定' : '')
     : source === 'idle' ? '待机预览 · 只读' : source === 'operation' ? '物品操作已发送 · 只读' : '玩家物品 · 只读';
   root.querySelector('[data-menu-source]').title = activeContainer ? 'P 固定或取消固定，Esc 收起' : '';
   const target = root.querySelector('[data-menu-body]');
@@ -624,6 +673,9 @@ function cortiSlot(parent, x, y, item, label = '', slotIndex) {
   const slot = document.createElement('div');
   slot.className = 'corti-menu-slot';
   if (Number.isSafeInteger(slotIndex) && slotIndex >= 0) slot.dataset.viewerSlot = String(slotIndex);
+  if (!cortiPanelWindow && !cortiInventoryOpen && cortiClosedWindow?.changedSlots.has(slotIndex)) {
+    slot.dataset.operationChanged = 'true';
+  }
   slot.style.left = `${x * 2}px`;
   slot.style.top = `${y * 2}px`;
   const durability = cortiDurability(item);

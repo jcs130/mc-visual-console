@@ -6,6 +6,22 @@ import { AgentVisualState } from '../../src/modern-viewer/agent-visual-state.js'
 
 const source = readFileSync(new URL('../minecraft-viewer-panels.js', import.meta.url), 'utf8');
 
+function element() {
+  return {
+    children: [], dataset: {}, style: {},
+    append(...nodes) { this.children.push(...nodes); },
+    prepend(node) { this.children.unshift(node); },
+    replaceChildren() { this.children = []; },
+    querySelectorAll(selector) {
+      if (!selector.startsWith('.corti-menu-slot')) return [];
+      return this.children.flatMap(node => [
+        ...(node.className === 'corti-menu-slot' ? [node] : []),
+        ...node.querySelectorAll(selector),
+      ]);
+    },
+  };
+}
+
 function browser() {
   const events = new Map();
   const keys = new Map();
@@ -13,8 +29,8 @@ function browser() {
   const close = { addEventListener: (_name, listener) => { close.click = listener; } };
   const title = { textContent: '' };
   const label = { textContent: '' };
-  const body = { replaceChildren() {} };
-  const menu = { hidden: true, dataset: {}, querySelector(selector) {
+  const body = element();
+  const menu = { hidden: true, dataset: {}, querySelectorAll: selector => body.querySelectorAll(selector), querySelector(selector) {
     return { '[data-menu-close]': close, '[data-menu-title]': title,
       '[data-menu-source]': label, '[data-menu-body]': body }[selector] || null;
   } };
@@ -24,12 +40,18 @@ function browser() {
   const visualState = new AgentVisualState({ now: () => now });
   const context = createContext({
     latestPosition: { pos: { x: 1, y: 64, z: 1 } },
-    document: { body: { dataset: {} }, head: { append() {} }, createElement: () => ({}),
+    document: { body: { dataset: {} }, head: { append() {} }, createElement: element,
       getElementById: (id) => ({ 'corti-inventory-toggle': button, 'corti-menu': menu }[id] || null),
       querySelector: () => null },
     window: { localStorage: { getItem: () => null }, addEventListener: (name, listener) => keys.set(name, listener) },
     socket: { on: (name, listener) => events.set(name, listener) },
     agentVisualization: { snapshot: () => visualState.snapshot() },
+    cortiDurability: () => null,
+    cortiItemLabel: item => item.name,
+    cortiItemIconUrl: item => `/icons/${item.name}.png`,
+    cortiAppendHeadFace() {},
+    cortiAppendEnchantmentGlint() {},
+    cortiAppendDurability() {},
     performance: { now: () => now },
     setInterval() {},
     setTimeout(callback, delay) {
@@ -41,19 +63,30 @@ function browser() {
   });
   runInContext(source, context);
   runInContext('cortiRenderInventory = function(parent, inventory) { parent.inventory = inventory; };', context);
-  runInContext('cortiRenderCrafting = function(parent, container) { parent.crafting = container; };', context);
-  runInContext('cortiRenderChest = function(parent, container) { parent.chest = container; };', context);
+  runInContext(`
+    const drawCrafting = cortiRenderCrafting;
+    cortiRenderCrafting = function(parent, container) { parent.crafting = container; drawCrafting(parent, container); };
+    const drawChest = cortiRenderChest;
+    cortiRenderChest = function(parent, container, type) { parent.chest = container; drawChest(parent, container, type); };
+  `, context);
   const inventory = [{ name: 'diamond_sword' }];
   const subject = { playerUuid: '00000000-0000-3000-8000-000000000001', playerName: 'Player', entityId: 3 };
-  events.get('avatarState')({ inventory, entity: { id: subject.entityId, uuid: subject.playerUuid } });
   const emit = (name, value) => events.get(name)?.(value);
+  const avatarAt = (pos) => emit('avatarState', { inventory, entity: { id: subject.entityId, uuid: subject.playerUuid, pos } });
+  avatarAt({ x: 1, y: 64, z: 1 });
   const preview = () => emit('inventoryPreview', { open: true, ttlMs: 2400, source: 'idle' });
   const advance = (ms) => {
-    now += ms;
-    for (const [id, timer] of [...timers]) if (timer.at <= now) {
+    const destination = now + ms;
+    for (;;) {
+      const next = [...timers].filter(([, timer]) => timer.at <= destination)
+        .sort((a, b) => a[1].at - b[1].at)[0];
+      if (!next) break;
+      const [id, timer] = next;
+      now = timer.at;
       timers.delete(id);
       timer.callback();
     }
+    now = destination;
   };
   const key = (code) => keys.get('keydown')({ code, preventDefault() {} });
   const operation = (id = 1, windowId = 0, override = {}) => {
@@ -61,7 +94,30 @@ function browser() {
       ttlMs: 3500, input: { operations: [{ id, kind: 'inventory', slot: 9, windowId, remainingMs: 3200 }] }, ...override };
     visualState.accept(frame); emit('agentVisualization', frame);
   };
-  return { emit, preview, advance, menu, button, close, key, title, label, body, inventory, timers, operation, subject };
+  const changedSlots = () => body.querySelectorAll('.corti-menu-slot').filter(slot => slot.dataset.operationChanged === 'true')
+    .map(slot => Number(slot.dataset.viewerSlot));
+  return { emit, preview, advance, menu, button, close, key, title, label, body, inventory, timers, operation, subject, avatarAt, changedSlots };
+}
+
+function chest(slots = [], id = 6) {
+  return { id, type: 'minecraft:generic_9x3', title: 'container.chest',
+    slots: Array.from({ length: 63 }, (_, index) => slots[index] ?? null),
+    inventoryStart: 27, hotbarStart: 54, containerCount: 27 };
+}
+
+function crafting(slots = []) {
+  return { id: 5, type: 'minecraft:crafting', title: 'container.crafting',
+    slots: Array.from({ length: 46 }, (_, index) => slots[index] ?? null),
+    inventoryStart: 10, hotbarStart: 37, containerCount: 10 };
+}
+
+function closeChangedChest(h) {
+  const before = chest([{ name: 'apple', count: 3 }, { name: 'torch', count: 5 }]);
+  const after = chest([{ name: 'apple', count: 6 }, null]);
+  h.emit('containerState', before);
+  h.emit('containerState', after);
+  h.emit('containerState', null);
+  return { before, after };
 }
 
 test('small movement preserves the same container; travel dismisses it without waiting for a close packet', () => {
@@ -134,22 +190,124 @@ test('an actual window-0 click opens the same player inventory once and expires 
 });
 
 test('a craft closed before the first draw remains briefly as its actual closed slot snapshot', () => {
-  const h = browser(), crafting = { id: 5, type: 'minecraft:crafting', title: '合成', slots: [{ name: 'oak_boat' }] };
-  h.emit('containerState', crafting);
+  const h = browser(), snapshot = crafting([{ name: 'oak_boat', count: 1 }]);
+  h.emit('containerState', snapshot);
   h.emit('containerState', null);
   assert.equal(h.menu.hidden, false);
   assert.equal(h.menu.dataset.inventorySource, 'closed-crafting');
   assert.equal(h.label.textContent, '刚才的合成窗口 · 已关闭 · 只读');
-  assert.equal(h.body.crafting, crafting, 'only actual received slots are retained');
+  assert.equal(h.body.crafting, snapshot, 'only actual received slots are retained');
   h.advance(2399);
   assert.equal(h.menu.hidden, false);
   h.advance(1);
   assert.equal(h.menu.hidden, true);
 });
 
+test('fast chest transfer shows the observed opening and final slots, with the changed slots marked', () => {
+  const h = browser(), { before, after } = closeChangedChest(h);
+  assert.equal(h.menu.hidden, false);
+  assert.equal(h.menu.dataset.inventorySource, 'closed-container');
+  assert.equal(h.menu.dataset.windowReplayPhase, 'before');
+  assert.match(h.label.textContent, /箱内原状.*只读/);
+  assert.equal(h.body.chest, before);
+  h.advance(649);
+  assert.equal(h.body.chest, before);
+  h.advance(1);
+  assert.equal(h.menu.dataset.windowReplayPhase, 'after');
+  assert.equal(h.body.chest, after);
+  assert.deepEqual(h.changedSlots(), [0, 1]);
+  h.emit('containerState', null);
+  h.advance(1749);
+  assert.equal(h.menu.hidden, false);
+  h.advance(1);
+  assert.equal(h.menu.hidden, true);
+});
+
+test('an unchanged, briefly opened chest gets a short readonly preview without inventing a transfer', () => {
+  const h = browser(), snapshot = chest([{ name: 'apple', count: 3 }]);
+  h.emit('containerState', snapshot);
+  h.emit('containerState', null);
+  h.advance(300);
+  assert.equal(h.menu.hidden, false);
+  assert.equal(h.menu.dataset.inventorySource, 'closed-container');
+  assert.equal(h.body.chest, snapshot);
+  assert.deepEqual(h.changedSlots(), []);
+  h.advance(799);
+  assert.equal(h.menu.hidden, false);
+  h.advance(1);
+  assert.equal(h.menu.hidden, true);
+});
+
+test('craft replay retains a received recipe and result after the workbench grid clears', () => {
+  const h = browser();
+  const input = { name: 'oak_planks', count: 5 }, output = { name: 'oak_boat', count: 1 };
+  const beforeSlots = Array(12).fill(null);
+  beforeSlots[10] = input;
+  const afterSlots = Array(12).fill(null);
+  afterSlots[11] = output;
+  const before = crafting(beforeSlots);
+  const operation = crafting([output, input]);
+  const after = crafting(afterSlots);
+  for (const state of [before, operation, after, null]) h.emit('containerState', state);
+  assert.equal(h.menu.dataset.inventorySource, 'closed-crafting');
+  assert.equal(h.menu.dataset.windowReplayPhase, 'before');
+  assert.equal(h.body.crafting, before);
+  h.advance(550);
+  assert.equal(h.menu.dataset.windowReplayPhase, 'operation');
+  assert.equal(h.body.crafting, operation);
+  assert.equal(h.body.crafting.slots[0], output);
+  h.advance(850);
+  assert.equal(h.menu.dataset.windowReplayPhase, 'after');
+  assert.equal(h.body.crafting, after);
+  assert.equal(h.body.crafting.slots[0], null);
+  assert.equal(h.body.crafting.slots[11], output);
+  h.advance(1000);
+  assert.equal(h.menu.hidden, true);
+});
+
+test('the routine idle preview close leaves an active closed-window replay visible', () => {
+  const h = browser(), { after } = closeChangedChest(h);
+  h.emit('inventoryPreview', { open: false });
+  assert.equal(h.menu.hidden, false);
+  h.advance(650);
+  assert.equal(h.body.chest, after);
+  assert.equal(h.menu.dataset.inventorySource, 'closed-container');
+  h.advance(1750);
+  assert.equal(h.menu.hidden, true);
+});
+
+for (const [name, clear] of [
+  ['movement beyond the window', h => h.avatarAt({ x: 3, y: 64, z: 1 })],
+  ['self damage', h => h.emit('entityDamage', { isSelf: true })],
+  ['manual close', h => h.close.click()],
+  ['viewer reset', h => h.emit('viewerReset')],
+  ['disconnect', h => h.emit('disconnect')],
+]) test(`${name} cancels a pending chest replay without reopening it later`, () => {
+  const h = browser();
+  closeChangedChest(h);
+  assert.equal(h.menu.hidden, false);
+  clear(h);
+  assert.equal(h.menu.hidden, true);
+  h.advance(3000);
+  assert.equal(h.menu.hidden, true);
+});
+
+test('a newer real chest supersedes the previous replay and its scheduled slot change', () => {
+  const h = browser();
+  closeChangedChest(h);
+  h.advance(300);
+  const next = chest([{ name: 'diamond', count: 1 }], 7);
+  h.emit('containerState', next);
+  h.advance(650);
+  assert.equal(h.menu.hidden, false);
+  assert.equal(h.menu.dataset.inventorySource, 'container');
+  assert.equal(h.body.chest, next);
+  assert.deepEqual(h.changedSlots(), []);
+});
+
 test('manual inventory and a newer real window supersede the closed crafting preview', () => {
   const h = browser();
-  h.emit('containerState', { id: 5, type: 'crafting_table', slots: [] });
+  h.emit('containerState', { ...crafting(), type: 'crafting_table' });
   h.emit('containerState', null);
   h.button.click();
   assert.equal(h.menu.dataset.inventorySource, 'manual');
@@ -161,8 +319,9 @@ test('manual inventory and a newer real window supersede the closed crafting pre
 
 for (const event of ['disconnect', 'viewerReset']) test(`${event} clears closed crafting snapshots and their timer`, () => {
   const h = browser();
-  h.emit('containerState', { id: 5, type: 'crafting', slots: [] });
+  h.emit('containerState', crafting());
   h.emit('containerState', null);
+  assert.equal(h.menu.hidden, false);
   h.emit(event);
   assert.equal(h.menu.hidden, true);
   assert.equal(h.timers.size, 0);
