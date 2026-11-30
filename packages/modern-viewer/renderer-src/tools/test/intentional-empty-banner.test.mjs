@@ -7,9 +7,10 @@ import {fileURLToPath} from 'node:url';
 import * as THREE from 'three';
 import {withIntentionalEmptyModels} from '../viewer-empty-models.mjs';
 import {withViewerMissingMaterial} from '../viewer-missing-material.mjs';
-import {patchOriginalWorldBanners} from '../minecraft-viewer-banner-patch.mjs';
+import {patchOriginalWorldBanners,verifyOriginalWorldBannerTextures} from '../minecraft-viewer-banner-patch.mjs';
 import {originalWorldBannerMesh,originalWorldBannerLayers} from '../../src/modern-viewer/original-world-banners.js';
 import {NATIVE_BANNER_COLORS} from '../../src/native-viewer/native-banner-data.js';
+import {nativeBanner12111Parts} from '../../src/native-viewer/native-banner-geometry.js';
 const require=createRequire(import.meta.url),root=fileURLToPath(new URL('../../',import.meta.url));
 const json=async p=>JSON.parse(await fs.readFile(new URL(p,import.meta.url),'utf8'));
 const source=await json('../../../asset-packs/java-1.21.1/render-assets/blockStatesModels.json');
@@ -80,5 +81,35 @@ test('frozen renderer patch redirects all three real banner operations and rejec
  const source=await fs.readFile(require.resolve('minecraft-renderer/dist/minecraft-renderer.js'),'utf8');
  const fixed=patchOriginalWorldBanners(source,'1.21.1');assert.equal((fixed.match(/globalThis\.__MC_ORIGINAL_BANNERS__\)return/g)??[]).length,3);
  assert.equal(patchOriginalWorldBanners(source,'1.20.6'),source);
+ assert.equal(patchOriginalWorldBanners(source,'1.21.11'),fixed);
  assert.throws(()=>patchOriginalWorldBanners('changed dependency','1.21.1'),/ANCHOR_CHANGED/);
+});
+
+test('Java 1.21.11 uses its original standing and wall banner geometry and assets',async()=>{
+ const root12111=fileURLToPath(new URL('../../../asset-packs/java-1.21.11/',import.meta.url));
+ await verifyOriginalWorldBannerTextures(root12111,'1.21.11');
+ const source12111=await json('../../../asset-packs/java-1.21.11/render-assets/blockStatesModels.json');
+ const fixed=withIntentionalEmptyModels(source12111,'1.21.11',{originalBanners:true});
+ for(const color of Object.keys(NATIVE_BANNER_COLORS))for(const suffix of ['_banner','_wall_banner']){
+  assert.equal(fixed.blockstates.latest[color+suffix].variants[''].model,'block/viewer/intentional_empty');
+ }
+ assert.equal(fixed.blockstates.latest.stone,source12111.blockstates.latest.stone);
+ assert.deepEqual(nativeBanner12111Parts(false).map(({name,origin,pivot})=>[name,origin,pivot]),[
+  ['pole',[-1,-42,-1],[0,0,0]],['bar',[-10,-44,-1],[0,0,0]],['flag',[-10,0,-2],[0,-44,0]],
+ ]);
+ assert.deepEqual(nativeBanner12111Parts(true).map(({name,origin,pivot})=>[name,origin,pivot]),[
+  ['bar',[-10,-20.5,9.5],[0,0,0]],['flag',[-10,0,-2],[0,-20.5,10.5]],
+ ]);
+ const position={x:2,y:70,z:-1},texture=new THREE.Texture();
+ for(const wall of [false,true]){
+  const object=originalWorldBannerMesh(position,0,wall,texture,undefined,0,1,1,'1.21.11');
+  const box=new THREE.Box3().setFromObject(object);
+  assert.equal(object.position.y,70);
+  assert.equal(object.userData.originalBanner.version,'1.21.11');
+  assert.ok(box.max.y>70.8);
+  if(wall)assert.ok(box.max.z<position.z+.25);
+  else assert.ok(Math.abs(box.min.y-position.y)<1e-6);
+  object.userData.originalBanner.native.dispose();object.bannerMaterial.dispose();
+ }
+ texture.dispose();
 });

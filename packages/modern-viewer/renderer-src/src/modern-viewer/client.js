@@ -181,7 +181,8 @@ if (isObsOverlay) {
 }
 let latestObserverState = null;
 const obsLayout = isObsOverlay ? installObsLayout({ document, window, query: pageQuery }) : null;
-const viewerLayout = installViewerLayout({ document, window, photo: isPhotoView, overlay: isObsOverlay });
+const viewerLayout = installViewerLayout({ document, window, photo: isPhotoView, overlay: isObsOverlay,
+  firstPerson: isFirstPersonView });
 const heldItemUseClock = new HeldItemUseClock();
 let obsSession = null, obsSubject = null, obsAvatarAt = -Infinity;
 const obsTrackedPlayers = new Map();

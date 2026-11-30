@@ -1,8 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {NATIVE_BANNER_PATTERNS} from '../src/native-viewer/native-banner-data.js';
+import {ORIGINAL_WORLD_BANNER_VERSIONS} from '../src/native-viewer/native-banner-geometry.js';
 export async function verifyOriginalWorldBannerTextures(outputRoot,version){
- if(version!=='1.21.1')return;
+ if(!ORIGINAL_WORLD_BANNER_VERSIONS.includes(version))return;
  for(const name of ['banner_base',...NATIVE_BANNER_PATTERNS.map(p=>'banner/'+p)]){
   const bytes=await fs.readFile(path.join(outputRoot,'public','textures',version,'entity',name+'.png'));
   if(bytes.length<33||bytes.toString('hex',0,8)!=='89504e470d0a1a0a'||bytes.readUInt32BE(16)!==64||bytes.readUInt32BE(20)!==64)
@@ -10,7 +11,7 @@ export async function verifyOriginalWorldBannerTextures(outputRoot,version){
  }
 }
 export function patchOriginalWorldBanners(source,version){
- if(version!=='1.21.1')return source;
+ if(!ORIGINAL_WORLD_BANNER_VERSIONS.includes(version))return source;
  for(const [anchor,code]of [
   ['function hl(n,e,t){','if(globalThis.__MC_ORIGINAL_BANNERS__)return globalThis.__MC_ORIGINAL_BANNERS__.texture(n,e,t);'],
   ['function fl(n){','if(globalThis.__MC_ORIGINAL_BANNERS__)return globalThis.__MC_ORIGINAL_BANNERS__.release(n);'],

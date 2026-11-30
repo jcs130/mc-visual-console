@@ -70,7 +70,7 @@ for (const mapId of ['native-terrain-map','corti-minimap']) {
   });
 }
 
-test('transient messages cannot move the Agent input panel inside a flowing rail',()=>{
+test('third-person inputs and transient messages keep their separate viewport anchors',()=>{
   const h=browser(),map=h.add('corti-minimap'),inputs=h.add('agent-operations'),messages=h.add('corti-event-feed',true);
   const ui=installViewerLayout(h);
   assert.ok(inputs.parentNode===h.document.body,'inputs have their own viewport anchor');
@@ -81,6 +81,19 @@ test('transient messages cannot move the Agent input panel inside a flowing rail
   const check=h.document.querySelectorAll('input').find(el=>el.dataset.viewerComponent==='agentOperations');
   check.checked=false;check.dispatch('change');assert.equal(ui.visible('agentOperations'),false);
   ui.dispose();assert.ok(inputs.parentNode===h.document.body);assert.ok(messages.parentNode===h.document.body);
+});
+
+test('first-person inputs leave the offhand corner and join the information rail', () => {
+  const h = browser(), activity = h.add('agent-activity');
+  const ui = installViewerLayout({ ...h, firstPerson: true });
+  const inputs = h.add('agent-operations');
+  const messages = h.add('corti-event-feed');
+  h.mutate();
+  assert.equal(inputs.parentNode.className, 'viewer-rail viewer-rail-right');
+  assert.deepEqual(inputs.parentNode.children, [activity, inputs]);
+  assert.equal(messages.parentNode, h.document.body);
+  ui.dispose();
+  assert.equal(inputs.parentNode, h.document.body);
 });
 
 test('wrapped toolbars reserve their measured height and release the observer and CSS state',()=>{

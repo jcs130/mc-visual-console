@@ -28,8 +28,22 @@ PUBLIC = ''
 BLOCKS_DIR = ''
 BED_COLORS = ('white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink',
               'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black')
-CHEST_TEXTURES = ('normal', 'normal_left', 'normal_right', 'trapped', 'trapped_left',
-                  'trapped_right', 'ender')
+CHEST_HALVES = (('single', ''), ('left', '_left'), ('right', '_right'))
+COPPER_CHEST_TEXTURES = (('copper_chest', 'copper'), ('exposed_copper_chest', 'copper_exposed'),
+                        ('weathered_copper_chest', 'copper_weathered'), ('oxidized_copper_chest', 'copper_oxidized'))
+
+
+def chest_blocks():
+    blocks = [('chest', 'normal'), ('trapped_chest', 'trapped')]
+    if VERSION == '1.21.11':
+        blocks.extend(COPPER_CHEST_TEXTURES)
+        blocks.extend((f'waxed_{name}', texture) for name, texture in COPPER_CHEST_TEXTURES)
+    return blocks
+
+
+def chest_textures():
+    prefixes = dict.fromkeys(texture for _, texture in chest_blocks())
+    return [prefix + suffix for prefix in prefixes for _, suffix in CHEST_HALVES] + ['ender']
 
 
 def next_power_of_two(n: int) -> int:
@@ -94,18 +108,20 @@ def add_block_entity_models(states: dict, models: dict, all_models: dict):
     for name, model in geometry.items():
         register(name, model)
 
-    for texture in CHEST_TEXTURES:
+    for texture in chest_textures():
         filename = os.path.join(PUBLIC, 'textures', VERSION, 'entity', 'chest', f'{texture}.png')
         if not os.path.isfile(filename):
-            raise ValueError(f'1.20.6 客户端缺少箱子纹理：{texture}')
+            raise ValueError(f'{VERSION} 客户端缺少箱子纹理：{texture}')
         shape = 'chest_left' if texture.endswith('_left') else 'chest_right' if texture.endswith('_right') else 'chest'
         register(f'chest_{texture}', {'parent': f'block/viewer/{shape}',
                                       'textures': {'chest': f'block/entity/chest/{texture}'}})
 
-    for block, prefix in (('chest', 'normal'), ('trapped_chest', 'trapped')):
+    for block, prefix in chest_blocks():
+        if block not in states:
+            raise ValueError(f'{VERSION} 客户端缺少箱子方块状态：{block}')
         variants = {}
         for facing, turn in (('north', 0), ('east', 90), ('south', 180), ('west', 270)):
-            for kind, suffix in (('single', ''), ('left', '_left'), ('right', '_right')):
+            for kind, suffix in CHEST_HALVES:
                 rotation = (turn + (90 if kind != 'single' else 0)) % 360
                 variants[f'facing={facing},type={kind}'] = {
                     'model': f'block/viewer/chest_{prefix}{suffix}',
@@ -402,7 +418,7 @@ class Atlas:
         entity_paths = ([Path(PUBLIC, 'textures', VERSION, 'entity', 'bed', f'{color}.png')
                          for color in BED_COLORS]
                         + [Path(PUBLIC, 'textures', VERSION, 'entity', 'chest', f'{name}.png')
-                           for name in CHEST_TEXTURES]
+                           for name in chest_textures()]
                         + sorted(signs_dir.glob('*.png'))
                         + sorted((signs_dir / 'hanging').glob('*.png')))
         entity_paths = [path for path in entity_paths if path.is_file()]

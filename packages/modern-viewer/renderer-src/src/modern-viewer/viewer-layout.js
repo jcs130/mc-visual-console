@@ -12,7 +12,7 @@ export function normalizeViewerLayout(value) {
 }
 
 /** Presentation preferences never write game state, commands or hidden flags. */
-export function installViewerLayout({document, window, photo = false, overlay = false} = {}) {
+export function installViewerLayout({document, window, photo = false, overlay = false, firstPerson = false} = {}) {
   if (photo || overlay) return {visible: () => true, dispose() {}};
   let storage, saved;
   try { storage = window.localStorage; saved = JSON.parse(storage.getItem(KEY)); } catch {}
@@ -32,6 +32,10 @@ export function installViewerLayout({document, window, photo = false, overlay = 
   const fullscreen=installViewerFullscreen({document,window,button:fullButton});
   const left = make('aside', 'viewer-rail viewer-rail-left', document.body); roots.push(left);
   const right = make('aside', 'viewer-rail viewer-rail-right', document.body); roots.push(right);
+  const rightPanels = ['corti-server-stats', 'corti-skills', 'agent-intent', 'agent-activity'];
+  // The floating operations panel intersects the offhand's lower-left render pass.
+  if (firstPerson) rightPanels.push('agent-operations');
+  rightPanels.push('agent-route-map', 'agent-presentation', 'native-live-inspector');
   const previousToolbarBottom=document.body.style.getPropertyValue?.('--viewer-toolbar-bottom')??'';
   let toolbarBottom=null;
   function measureToolbar(){
@@ -106,11 +110,10 @@ export function installViewerLayout({document, window, photo = false, overlay = 
         '#corti-sound-toggle', '#corti-music-toggle', '.viewer-audio-controls', '.viewer-quality-settings', '.viewer-appearance-settings', '.viewer-play-controls', '.viewer-agent-views']) move(document.querySelector(selector), tools);
     // Re-append the persistent controls after late-created chat/camera modules.
     if (tools.lastElementChild !== settings) { tools.append(clean, settings); }
-    // Inputs and transient messages have independent viewport anchors. A live
-    // chat row must never reflow the input panel or scroll it with the rail.
+    // Transient messages keep their own viewport anchor and do not reflow the rails.
     dock(['corti-minimap', 'native-terrain-map', 'corti-scoreboard', 'corti-effects', 'agent-decisions', 'corti-content-status', 'corti-held-map'], left);
     // Host 服务器读数 (#corti-server-stats) leads the right rail so 思考与工具 stacks below it, never over it.
-    dock(['corti-server-stats', 'corti-skills', 'agent-intent', 'agent-activity', 'agent-route-map', 'agent-presentation', 'native-live-inspector'], right);
+    dock(rightPanels, right);
     measureToolbar();
   }
   listen(clean, 'click', () => { layout.clean = !layout.clean; apply(); });

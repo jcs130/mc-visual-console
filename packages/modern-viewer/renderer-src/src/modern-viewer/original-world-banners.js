@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import {createNativeModelPart} from '../native-viewer/native-entity-model.js';
-import {NATIVE_BANNER_PARTS} from '../native-viewer/native-banner-geometry.js';
+import {NATIVE_BANNER_PARTS,ORIGINAL_WORLD_BANNER_VERSIONS,nativeBanner12111Parts} from '../native-viewer/native-banner-geometry.js';
 import {NATIVE_BANNER_COLORS,NATIVE_BANNER_PATTERNS,nativeBannerLayers} from '../native-viewer/native-banner-data.js';
 
 export function originalWorldBannerLayers(name,nbt){
@@ -11,28 +11,29 @@ export function originalWorldBannerLayers(name,nbt){
   ...nativeBannerLayers({components:{'minecraft:banner_patterns':nbt?.patterns??[]}}).slice(0,16)];
 }
 
-// Exact 1.21.1 BannerRenderer pose: 16 standing rotations; wall facing has a separate translation and no pole.
-export function originalWorldBannerMesh(position,rotation,isWall,texture,light=(m)=>{},blockLight=0,skyLight=1,skyLevel=1){
+export function originalWorldBannerMesh(position,rotation,isWall,texture,light=(m)=>{},blockLight=0,skyLight=1,skyLevel=1,version='1.21.1'){
  const material=new THREE.MeshBasicMaterial({map:texture,transparent:true,alphaTest:.01});
  light(material,blockLight,skyLight,skyLevel);
- const parts=NATIVE_BANNER_PARTS.filter(p=>!isWall||p.name!=='pole').map(p=>({
-  name:p.name,pivot:[0,p.name==='flag'?-32:0,0],cubes:[p],
+ const atBlockBottom=version==='1.21.11';
+ const geometry=atBlockBottom?nativeBanner12111Parts(isWall):NATIVE_BANNER_PARTS.filter(p=>!isWall||p.name!=='pole');
+ const parts=geometry.map(p=>({
+  name:p.name,pivot:p.pivot??[0,p.name==='flag'?-32:0,0],cubes:[p],
   ...(p.name==='flag'?{rotation:[Math.fround(-.0125)*Math.fround(Math.PI),0,0]}:{}),
  }));
  const native=createNativeModelPart({parts},material,[64,64]),scale=Math.fround(2/3);
  native.root.scale.set(scale/16,-scale/16,-scale/16);
  const group=new THREE.Group(),anchor=new THREE.Group();
- group.position.set(position.x+.5,position.y+(isWall?-1/6:.5),position.z+.5);
+ group.position.set(position.x+.5,position.y+(atBlockBottom?0:isWall?-1/6:.5),position.z+.5);
  group.rotation.y=-THREE.MathUtils.degToRad(rotation*(isWall?90:22.5));
- if(isWall)anchor.position.set(0,-.3125,-.4375);
+ if(isWall&&!atBlockBottom)anchor.position.set(0,-.3125,-.4375);
  anchor.add(native.root);group.add(anchor);
  group.bannerTexture=texture;group.bannerMaterial=material;
- group.userData.originalBanner={version:'1.21.1',parts:parts.map(p=>p.name),native,clothAnimation:'neutral-original-pose'};
+ group.userData.originalBanner={version,parts:parts.map(p=>p.name),native,clothAnimation:'neutral-original-pose'};
  return group;
 }
 
 export async function installOriginalWorldBanners(version,{loadImage=readImage,makeCanvas=canvas}={}){
- if(version!=='1.21.1')return;
+ if(!ORIGINAL_WORLD_BANNER_VERSIONS.includes(version))return;
  if(globalThis.__MC_ORIGINAL_BANNERS__?.version===version)return globalThis.__MC_ORIGINAL_BANNERS__;
  const images=new Map(await Promise.all(['banner_base',...NATIVE_BANNER_PATTERNS.map(p=>'banner/'+p)].map(async path=>{
   const image=await loadImage(`/textures/${version}/entity/${path}.png`);
@@ -61,7 +62,7 @@ export async function installOriginalWorldBanners(version,{loadImage=readImage,m
    texture.magFilter=texture.minFilter=THREE.NearestFilter;texture.generateMipmaps=false;
    texture.userData.originalBannerKey=key;cache.set(key,{texture,refs:1});return texture;
   },
-  mesh(position,rotation,isWall,texture,blockLight,skyLight,skyLevel,light){return originalWorldBannerMesh(position,rotation,isWall,texture,light,blockLight,skyLight,skyLevel);},
+  mesh(position,rotation,isWall,texture,blockLight,skyLight,skyLevel,light){return originalWorldBannerMesh(position,rotation,isWall,texture,light,blockLight,skyLight,skyLevel,version);},
   release(texture){
    if(texture?.userData?.originalBannerMissing){texture.dispose();return;}
    const key=texture?.userData?.originalBannerKey,cached=cache.get(key);
