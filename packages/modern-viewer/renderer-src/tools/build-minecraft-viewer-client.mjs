@@ -84,7 +84,7 @@ if (!/^[a-f0-9]{64}$/.test(sourceManifest.clientJarSha256 ?? '')) {
   throw Error('请先从匹配版本的原版客户端 JAR 导出资源')
 }
 if (!options.includes('--no-sounds')) await prepareSoundAssetPack({ minecraftVersion: version, outputDirectory: outputRoot })
-const viewerContent = await verifyViewerContentAssets(outputRoot,sourceManifest.clientJarSha256,{version})
+const viewerContent = await verifyViewerContentAssets(outputRoot,sourceManifest.clientJarSha256,{required:version==='1.21.11',version})
 const textDisplays = await verifyTextDisplayAssets(outputRoot,sourceManifest.clientJarSha256,version,{required:false})
 const itemAppearances = await prepareItemAppearanceAssets(outputRoot, {
   qiandengji: options.includes('--preset=qiandengji'),

@@ -23,6 +23,7 @@ const jarHash = createHash('sha256').update(await readFile(path.resolve(jarArg))
 if (source.clientJarSha256 !== jarHash) throw Error('资源不是从指定的 1.20.6 客户端 JAR 导出')
 const browserHash = createHash('sha256').update(await readFile(path.join(root, 'dist', 'modern-viewer.js'))).digest('hex')
 if (client.browserBundleSha256 !== browserHash) throw Error('浏览器 bundle 与构建清单不符')
+if (version==='1.21.11' && !client.viewerContent) throw Error('内容资源与浏览器构建清单不符')
 if (client.viewerContent) {
   const content=await verifyViewerContentAssets(root,jarHash,{required:true,version})
   if(content.manifestSha256!==client.viewerContent.manifestSha256)throw Error('内容资源与浏览器构建清单不符')

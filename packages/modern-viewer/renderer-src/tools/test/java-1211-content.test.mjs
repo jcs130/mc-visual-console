@@ -6,6 +6,8 @@ import {verifyViewerContentAssets} from '../viewer-content-assets.mjs';
 import {loadViewerContentAssets} from '../../src/modern-viewer/server-particles.js';
 import {loadTextDisplayFont} from '../../src/modern-viewer/text-display-font.js';
 import {viewerVersionTexture} from '../../host/viewer-version.mjs';
+import {Scene,Texture,TextureLoader} from 'three';
+import {MapPhotos} from '../../src/modern-viewer/map-photos.js';
 
 test('exact 1.21.1 map/frame/particle inputs bind their original client and official mappings',async()=>{
   const {directory,manifest}=await verifyAssetPack('java-1.21.1');
@@ -28,6 +30,31 @@ test('browser content loading accepts the matching 1.21.1 manifest and refuses c
   const loaded=await loadViewerContentAssets(fetcher,{minecraftVersion:'1.21.1',loadTexture:async url=>({url})});
   assert.equal(loaded.assets.minecraftVersion,'1.21.1');assert.equal(loaded.texture.url,'/particle-content.png');
   await assert.rejects(loadViewerContentAssets(fetcher,{minecraftVersion:'1.20.6'}),/mismatch/);
+});
+
+test('the tracked 1.21.11 pack loads matching particles and mounts a received map in its original frame',async t=>{
+  const version='1.21.11';
+  const {directory,manifest}=await verifyAssetPack(`java-${version}`);
+  const verified=await verifyViewerContentAssets(directory,manifest.source.clientJarSha256,{required:true,version});
+  assert.equal(verified.manifestSha256,manifest.source.viewerContent.manifestSha256);
+  assert.equal(verified.particleAtlasSha256,manifest.files['public/particle-content.png'].sha256);
+  const loaded=await loadViewerContentAssets(async url=>({ok:true,json:async()=>JSON.parse(await readFile(directory+'/public'+url,'utf8'))}),{
+    minecraftVersion:version,loadTexture:async url=>({url,png:await readFile(directory+'/public'+url)}),
+  });
+  assert.equal(loaded.assets.particleDefinitions.flame[0],'minecraft:flame');
+  assert.equal(loaded.texture.png.subarray(1,4).toString(),'PNG');
+  const loadedTextures=[];
+  t.mock.method(TextureLoader.prototype,'load',url=>{loadedTextures.push(url);return new Texture();});
+  const scene=new Scene(),identity=n=>n;
+  const photos=new MapPhotos({getWorld:()=>({scene,sceneOrigin:{toSceneX:identity,toSceneY:identity,toSceneZ:identity}})});
+  t.after(()=>photos.dispose());
+  photos.setAssets(loaded.assets);
+  assert.equal(photos.handlePixels({schemaVersion:1,epoch:0,mapId:9,x:0,y:0,columns:1,rows:1,data:Uint8Array.of(4)}),true);
+  assert.equal(photos.handleFrame({id:1,name:'glow_item_frame',epoch:0,mapId:9,position:{x:0,y:64,z:0},normal:[0,0,1],rotation:1}),true);
+  photos.tick();
+  assert.equal(photos.stats().visible,1);
+  assert.ok(scene.getObjectByName('received-map-pixels'));
+  assert.deepEqual(loadedTextures.sort(),['/textures/1.21.11/block/birch_planks.png','/textures/1.21.11/block/glow_item_frame.png']);
 });
 
 test('schema-compatible current versions load their exact content without a historical version whitelist',async()=>{
