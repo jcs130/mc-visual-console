@@ -33,7 +33,7 @@ def main():
     with zipfile.ZipFile(a.client) as z:
         version=json.loads(z.read('version.json'))
         version=version['id']
-        if version not in ['1.20.6','1.21.1','26.1','26.2']:raise ValueError('Exact supported Java client required')
+        if version not in ['1.20.6','1.21.1','1.21.11','26.1','26.2']:raise ValueError('Exact supported Java client required')
         def model(name,seen=()):
             if name in seen or len(seen)>8:raise ValueError('Cyclic model')
             path='assets/minecraft/models/'+name.removeprefix('minecraft:')+'.json';raw=z.read(path);own=json.loads(raw)

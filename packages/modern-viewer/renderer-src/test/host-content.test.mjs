@@ -62,6 +62,44 @@ test('1.21.1 own-connection map, frame and transition packets retain native IDs 
   assert.throws(()=>createViewerContentBridge({...bot,version:'1.21.4'}),/version_unsupported/);
 });
 
+test('1.21.11 same-connection wire data preserves packed dust, map pixels and shifted frame metadata',()=>{
+  const version='1.21.11', rendererRequire=createRequire(new URL('../package.json',import.meta.url));
+  const data=rendererRequire('minecraft-data')(version);
+  const root=createRequire(new URL('../../../../package.json',import.meta.url));
+  const mfRequire=createRequire(root.resolve('mineflayer'));
+  const protocolRequire=createRequire(mfRequire.resolve('minecraft-protocol/package.json'));
+  const {ProtoDefCompiler}=protocolRequire('protodef').Compiler;
+  const compiler=new ProtoDefCompiler();
+  compiler.addTypes(protocolRequire('./src/datatypes/compiler-minecraft'));
+  compiler.addProtocol(data.protocol,['play','toClient']);
+  protocolRequire('prismarine-nbt').addTypesToCompiler('big',compiler);
+  const codec=compiler.compileProtoDefSync();
+  const protocol=Object.assign(new EventEmitter(),{write(){throw Error('Observation must not write');}});
+  const bot=Object.assign(new EventEmitter(),{version,registry:data,_client:protocol,entities:{},entity:{position:{x:0,y:64,z:0}}});
+  const bridge=createViewerContentBridge(bot,{schedule:()=>1,unschedule:()=>{}}),events=[];
+  try {
+    bridge.subscribe((name,value)=>events.push({name,value}));
+    const forward=(name,params)=>protocol.emit(name,codec.parsePacketBuffer('packet',codec.createPacketBuffer('packet',{name,params})).data.params);
+    forward('world_particles',{...particle('dust_color_transition'),alwaysShow:false,y:64,particle:{type:'dust_color_transition',data:{fromColor:0xff00ff,toColor:0x00ff00,scale:1.5}}});
+    bridge.flush();
+    const dust=events.find(e=>e.name==='particleBatch').value.events[0];
+    assert.deepEqual(dust.color,[1,0,1]);assert.deepEqual(dust.colorEnd,[0,1,0]);assert.equal(dust.size,1.5);
+    forward('map',{itemDamage:725,scale:1,locked:false,icons:[],columns:2,rows:1,x:5,y:6,data:Buffer.from([4,7])});
+    forward('spawn_entity',{entityId:22,objectUUID:'12345678-1234-1234-1234-123456789abc',type:data.entitiesByName.item_frame.id,x:1,y:64,z:1,pitch:0,yaw:0,headPitch:0,objectData:3,velocity:{x:0,y:0,z:0}});
+    const held={itemCount:1,itemId:data.itemsByName.filled_map.id,addedComponentCount:1,removedComponentCount:0,components:[{type:'map_id',data:725}],removeComponents:[]};
+    forward('entity_metadata',{entityId:22,metadata:[{key:8,type:'direction',value:3},{key:9,type:'item_stack',value:held},{key:10,type:'int',value:5}]});
+    const frame=events.find(e=>e.name==='mapFrame').value;
+    assert.equal(frame.mapId,725);assert.equal(frame.rotation,5);
+    assert.deepEqual(frame.position,frameTileCenter({x:1,y:64,z:1},[0,0,1]));
+    const cached=cachedMapFrame({id:22,name:'item_frame',yaw:Math.PI,pitch:0,position:frame.position,metadata:{8:3,9:held,10:5}},data);
+    assert.equal(cached.mapId,725);assert.equal(cached.rotation,5);
+    const replay=[];bridge.subscribe((name,value)=>replay.push({name,value}));
+    const map=replay.find(e=>e.name==='mapPixels').value;
+    assert.deepEqual(Array.from(map.data.slice(6*128+5,6*128+7)),[4,7]);
+    assert.equal(map.coverage[0],0);
+  } finally { bridge.dispose(); }
+});
+
 test('dust rejects missing/invalid data and unknown transition schemas; directional count zero is preserved',()=>{
   assert.equal(viewerParticlePacket({...particle(),particle:{type:'dust'}}),null);
   const p=particle();p.particle.data.scale=NaN;assert.equal(viewerParticlePacket(p),null);

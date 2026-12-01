@@ -3,7 +3,7 @@
   "id": "java-1.21.11",
   "kind": "java",
   "minecraftVersion": "1.21.11",
-  "scope": "Exact vanilla Java 1.21.11 block states, original models/textures, item definitions/icons, paintings and default font inputs for the same Mineflayer connection. Custom resource packs, new entity models, complete animation and whole-scene Java pixel parity are not verified. Sound resources are a separate optional exact-version pack.",
+  "scope": "Exact vanilla Java 1.21.11 block states, original models/textures, item definitions/icons, paintings and default font inputs for the same Mineflayer connection. Custom resource packs, new entity models, complete animation and whole-scene Java pixel parity are not verified. Sound resources are a separate optional exact-version pack. Includes original map palette, frame models and particle sprites; map decorations remain unverified.",
   "source": {
     "clientJarSha256": "1473c9489ac50fda3c435049a76a70d61a10b8610db27f5ba9d8756b686cd3bd",
     "officialClientSha1": "ba2df812c2d12e0219c489c4cd9a5e1f0760f5bd",
@@ -11,10 +11,26 @@
     "textDisplayFont": {
       "assetIndexSha1": "a2f0558bd140ae4f8f6a48d0ea6f1dbc16a84baa",
       "exporter": "packages/modern-viewer/renderer-src/tools/export-text-display-font.py"
+    },
+    "viewerContent": {
+      "schemaVersion": 1,
+      "manifestSha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
+      "particleAtlasSha256": "3e91b2285cd0c3b9480bb545925e27d0d5872b8a9836de79e837968a510a78c9",
+      "capabilities": {
+        "serverParticleProtocol": true,
+        "mapPixels": true,
+        "itemFrameMaps": true,
+        "heldMapPreview": true,
+        "mapDecorations": false
+      },
+      "nativeParticlePhysicsParityVerified": false,
+      "javaFramePixelParityVerified": false,
+      "mappingsSha256": "517799a8485e107e932dc1bd27c002b2d0b9207eb2396b685bcfe6c3321a9fbd",
+      "officialMappingsSha1": "031a68bebf55d824f66d6573d8c752f0e1bf232a"
     }
   },
-  "fileCount": 6177,
-  "bytes": 26337993,
+  "fileCount": 6181,
+  "bytes": 26354547,
   "files": {
     "public/asset-source.json": {
       "sha256": "2538abc08ee77089b93edb7581d5c45b7a040bae2f2007a793cfe5af75a6edde",
@@ -8060,6 +8076,10 @@
       "sha256": "99e8c720dd052a387d5d6a97b53fd33a79b007b25864ad3b96620ffce59cf09c",
       "bytes": 640
     },
+    "public/particle-content.png": {
+      "sha256": "3e91b2285cd0c3b9480bb545925e27d0d5872b8a9836de79e837968a510a78c9",
+      "bytes": 964
+    },
     "public/text-display-font.json": {
       "sha256": "403280718d867d84b32dd4cbd1cf06c60f6fffc38b5bcfa39ec342383a5ea89c",
       "bytes": 10516
@@ -13764,6 +13784,10 @@
       "sha256": "2eb612547240c8ded82466dc8aa19a685b7a910f3eb22e3c8f1fe084871e0cda",
       "bytes": 555
     },
+    "public/textures/1.21.11/entity/glow_squid.png": {
+      "sha256": "a21cf4555433f8de3f9d074ee1d7389786d5852141024f6a07094db47e319f01",
+      "bytes": 616
+    },
     "public/textures/1.21.11/entity/goat/goat.png": {
       "sha256": "f6a9cf9283aed6862515c9c8d3f5c223e590415429fec94f9cc5c14adfc857ee",
       "bytes": 966
@@ -14559,6 +14583,10 @@
     "public/textures/1.21.11/entity/spider_eyes.png": {
       "sha256": "45bc67083660ea8257b65c849dc1bb457be7ec56ad8fe8951adc9cb221f52ecd",
       "bytes": 130
+    },
+    "public/textures/1.21.11/entity/squid.png": {
+      "sha256": "a95f135fa980a0d712d1c6b1f09327ed829ade41acf37a05695bfe4018d80fbc",
+      "bytes": 394
     },
     "public/textures/1.21.11/entity/squid/glow_squid.png": {
       "sha256": "a21cf4555433f8de3f9d074ee1d7389786d5852141024f6a07094db47e319f01",
@@ -24695,6 +24723,10 @@
     "public/textures/1.21.11/trims/items/leggings_trim_resin.png": {
       "sha256": "b65e44b91f51d94ecb168641d31608d6314e2a3e1db0488bafa81bec1e53fbe7",
       "bytes": 106
+    },
+    "public/viewer-content.json": {
+      "sha256": "3a886d90fdc295c55b302c0bb588c8dc1f5b174631e0f604fbf65602ff9cd25d",
+      "bytes": 14580
     },
     "render-assets/blockStatesModels.json": {
       "sha256": "ecca6dc5c826e0f1a54a79741f4b36d6794308ce7a31fb9b5e9c6bd8a28bca16",
