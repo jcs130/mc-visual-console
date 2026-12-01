@@ -67,6 +67,12 @@
 
 ## 独立构建
 
+提供公开加入地址的宿主可在普通直播页加载
+`src/viewer-server-join.js`（`defer`）和 `src/viewer-server-join.css`。
+两份资源独立于游戏版本包。页面同源 `/healthz` 需提供
+`serverJoin: { title?: string, address: string, port: number } | null`，
+其中地址不含端口或 IPv6 方括号。断开、私服或未公开地址时返回 `null`。
+
 仓库已经包含按版本的共享素材。在仓库根目录执行：
 
 ```powershell
