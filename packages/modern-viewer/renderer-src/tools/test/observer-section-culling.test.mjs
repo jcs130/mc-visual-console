@@ -99,3 +99,54 @@ test('first-person eye entering an unmeshed cave section retains walls without w
   assert.equal(restored.has('64,0,0'),false,'received eye section rebuilds actual connectivity');
   controller.dispose();
 });
+
+test('empty-mesh all-air sections keep open visibility for BFS and solid zero-mask empty sections still occlude',()=>{
+  const cull = new SectionOcclusionCull();
+  let dirty = 0;
+  const loadedChunks = { '0,0': true, '16,0': true, '32,0': true };
+  const manager = {
+    sectionOcclusionCull: cull,
+    worldRenderer: { loadedChunks },
+    markCullDirty() { dirty++; },
+    updateCullDirtyFromCamera() {},
+    updateSection(sectionKey, geometryData) {
+      if ((geometryData?.blocksCount ?? 0) === 0) { cull.unregisterSection(sectionKey); return null; }
+      cull.registerSection(sectionKey, geometryData.visibilitySet, geometryData.sx, geometryData.sy, geometryData.sz);
+      return { sectionKey };
+    },
+    onChunkRemovedFromGate(chunkKey) { loadedChunks[chunkKey] = false; },
+  };
+  const controller = installObserverSectionCulling(manager, () => null);
+  manager.updateSection('0,0,0', { blocksCount: 4, visibilitySet: open, sx: 8, sy: 8, sz: 8 });
+  manager.updateSection('16,0,0', { blocksCount: 0, visibilitySet: open, sx: 24, sy: 8, sz: 8 });
+  manager.updateSection('32,0,0', { blocksCount: 4, visibilitySet: open, sx: 40, sy: 8, sz: 8 });
+  const params = { smartCull: true, cameraWorldX: 8, cameraWorldY: 8, cameraWorldZ: 8, viewDistance: 6, sectionHeight: 16, worldMinY: 0, worldMaxY: 256 };
+  assert.equal(cull.hasRegisteredSection('16,0,0'), true);
+  assert.equal(cull.update(params).has('32,0,0'), true, 'all-air empty section passes BFS visibility through');
+
+  manager.updateSection('16,0,0', { blocksCount: 0, visibilitySet: 0, sx: 24, sy: 8, sz: 8 });
+  assert.equal(cull.update(params).has('32,0,0'), false, 'zero-mask solid empty section blocks BFS visibility');
+
+  manager.onChunkRemovedFromGate('16,0');
+  assert.equal(cull.hasRegisteredSection('16,0,0'), false);
+  controller.dispose();
+});
+
+test('camera close to a section boundary seeds adjacent open section without leaking through zero-mask walls',()=>{
+  const cull = new SectionOcclusionCull();
+  const manager = { sectionOcclusionCull: cull, markCullDirty(){}, updateCullDirtyFromCamera(){} };
+  const controller = installObserverSectionCulling(manager, () => null);
+  // Camera inside (0,0,0) with mask=0 (tunnel corner), close to z=0 boundary toward open (0,0,-16) -> (0,0,-32)
+  cull.registerSection('0,0,0', 0, 8, 8, 8);
+  cull.registerSection('0,0,-16', open, 8, 8, -8);
+  cull.registerSection('0,0,-32', open, 8, 8, -24);
+  // Close to x=0 boundary on the other side: solid zero-mask wall (16,0,0) hiding (32,0,0)
+  cull.registerSection('16,0,0', 0, 24, 8, 8);
+  cull.registerSection('32,0,0', open, 40, 8, 8);
+
+  const visible = cull.update({ smartCull: true, cameraWorldX: 15, cameraWorldY: 8, cameraWorldZ: 1, viewDistance: 6, sectionHeight: 16, worldMinY: 0, worldMaxY: 256 });
+  assert.equal(controller.diagnostics.mode, 'camera-boundary');
+  assert.equal(visible.has('0,0,-32'), true, 'adjacent open section at (0,0,-16) is seeded and reveals (0,0,-32)');
+  assert.equal(visible.has('32,0,0'), false, 'adjacent solid zero-mask wall at (16,0,0) stays unseeded and occluded');
+  controller.dispose();
+});

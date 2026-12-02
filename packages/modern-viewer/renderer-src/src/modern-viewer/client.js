@@ -6,7 +6,7 @@ import {
 } from "minecraft-renderer/dist/minecraft-renderer.js";
 import { io } from "socket.io-client";
 import { installOriginalWorldBanners } from './original-world-banners.js';
-import { pendingChunkOrigins } from "./chunk-loading-guard.js";
+import { missingLoadedChunkOrigins, pendingChunkOrigins } from "./chunk-loading-guard.js";
 import { captureOverview } from "./overview-capture.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
@@ -269,6 +269,7 @@ const chunkGuardMaterial = new MeshBasicMaterial({
 });
 let chunkGuardRoot = null;
 let chunkGuardTimer = null;
+let lastMissingChunkRequestAt = 0;
 
 function installChunkLoadingGuards() {
   const origin = globalThis.world?.sceneOrigin;
@@ -308,6 +309,16 @@ function refreshChunkLoadingGuards() {
     if (wanted.has(key)) continue;
     mesh.removeFromParent();
     chunkLoadingGuards.delete(key);
+  }
+  if (rendererReady && worldPositionReady && socket.connected && !isObsOverlay) {
+    const now = Date.now();
+    if (now - lastMissingChunkRequestAt >= 2000) {
+      const missing = missingLoadedChunkOrigins(latestPosition.pos, Math.max(0, renderDistance - 1), world.loadedChunks, 12);
+      if (missing.length > 0) {
+        lastMissingChunkRequestAt = now;
+        socket.emit("requestMissingChunks", { chunks: missing });
+      }
+    }
   }
 }
 
