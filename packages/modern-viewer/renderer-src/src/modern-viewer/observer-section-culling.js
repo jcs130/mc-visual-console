@@ -26,6 +26,7 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
   const emptySectionsByColumn = new Map();
   let revision = 0, signature = '', visible = null, lastSeed = '';
   let lastCameraSignature = '';
+  let smartCullWasEnabled = false;
   const diagnostics = { mode: 'camera', rebuilds: 0, visibleSections: 0 };
   const key = (p, h = 16) => `${Math.floor(p.x / 16) * 16},${Math.floor(p.y / h) * h},${Math.floor(p.z / 16) * 16}`;
   const columnKeyOf = (sectionKey) => {
@@ -35,9 +36,9 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
   const dropEmptySection = (sectionKey) => {
     const colKey = columnKeyOf(sectionKey);
     const set = colKey ? emptySectionsByColumn.get(colKey) : null;
-    if (!set) return;
-    set.delete(sectionKey);
+    if (!set?.delete(sectionKey)) return false;
     if (set.size === 0) emptySectionsByColumn.delete(colKey);
+    return true;
   };
   const trackEmptySection = (sectionKey) => {
     const colKey = columnKeyOf(sectionKey);
@@ -58,12 +59,12 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
     const oy = pos.y - Math.floor(pos.y / h) * h;
     const oz = pos.z - Math.floor(pos.z / 16) * 16;
     const candidates = [];
-    if (ox < BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x - BOUNDARY_SEED_MARGIN - 0.1, y: pos.y, z: pos.z });
-    else if (ox > 16 - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x + BOUNDARY_SEED_MARGIN + 0.1, y: pos.y, z: pos.z });
-    if (oy < BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y - BOUNDARY_SEED_MARGIN - 0.1, z: pos.z });
-    else if (oy > h - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y + BOUNDARY_SEED_MARGIN + 0.1, z: pos.z });
-    if (oz < BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y, z: pos.z - BOUNDARY_SEED_MARGIN - 0.1 });
-    else if (oz > 16 - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y, z: pos.z + BOUNDARY_SEED_MARGIN + 0.1 });
+    if (ox <= BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x - BOUNDARY_SEED_MARGIN - 0.1, y: pos.y, z: pos.z });
+    else if (ox >= 16 - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x + BOUNDARY_SEED_MARGIN + 0.1, y: pos.y, z: pos.z });
+    if (oy <= BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y - BOUNDARY_SEED_MARGIN - 0.1, z: pos.z });
+    else if (oy >= h - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y + BOUNDARY_SEED_MARGIN + 0.1, z: pos.z });
+    if (oz <= BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y, z: pos.z - BOUNDARY_SEED_MARGIN - 0.1 });
+    else if (oz >= 16 - BOUNDARY_SEED_MARGIN) candidates.push({ x: pos.x, y: pos.y, z: pos.z + BOUNDARY_SEED_MARGIN + 0.1 });
     const minY = Number.isFinite(params?.worldMinY) ? params.worldMinY : -Infinity;
     const maxY = Number.isFinite(params?.worldMaxY) ? params.worldMaxY : Infinity;
     const out = [];
@@ -88,6 +89,7 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
   });
   wrap(cull, 'unregisterSection', original => function (sectionKey) {
     sectionVisibility.delete(sectionKey);
+    dropEmptySection(sectionKey);
     revision++; signature = ''; visible = null;
     return original.call(this, sectionKey);
   });
@@ -103,20 +105,24 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
     }
     const colKey = columnKeyOf(sectionKey);
     const columnActive = !colKey || !this.worldRenderer?.loadedChunks || Boolean(this.worldRenderer.loadedChunks[colKey]);
-    if (columnActive && geometryData && Number.isFinite(geometryData.sx) && Number.isFinite(geometryData.sy) && Number.isFinite(geometryData.sz)) {
+    // A missing mask cannot establish that an empty mesh is traversable.
+    if (columnActive && Number.isFinite(geometryData?.visibilitySet) &&
+        Number.isFinite(geometryData.sx) && Number.isFinite(geometryData.sy) && Number.isFinite(geometryData.sz)) {
       cull.registerSection(sectionKey, geometryData.visibilitySet, geometryData.sx, geometryData.sy, geometryData.sz);
       trackEmptySection(sectionKey);
       this.markCullDirty?.();
-    } else {
-      dropEmptySection(sectionKey);
+    } else if (dropEmptySection(sectionKey)) {
+      // The upstream release path unregisters only sections with a mesh object.
+      cull.unregisterSection(sectionKey);
+      this.markCullDirty?.();
     }
     return result;
   });
   wrap(manager, 'onChunkRemovedFromGate', original => function (chunkKey) {
     const empties = emptySectionsByColumn.get(chunkKey);
     if (empties) {
-      for (const sectionKey of [...empties]) cull.unregisterSection(sectionKey);
-      emptySectionsByColumn.delete(chunkKey);
+      for (const sectionKey of empties) cull.unregisterSection(sectionKey);
+      this.markCullDirty?.();
     }
     return original.call(this, chunkKey);
   });
@@ -134,6 +140,8 @@ export function installObserverSectionCulling(manager, getRoomSeed) {
     // These arguments are the renderer's floating shader origin, not the
     // offset observer. Change the graph seed only; the frustum's section boxes
     // and GPU position uniforms must retain their original coordinate frame.
+    if (params.smartCull && !smartCullWasEnabled) this.invalidate();
+    smartCullWasEnabled = Boolean(params.smartCull);
     const display = displayPosition();
     if (display) params = { ...params, cameraWorldX: display.x, cameraWorldY: display.y, cameraWorldZ: display.z };
     const cameraPos = { x: params.cameraWorldX, y: params.cameraWorldY, z: params.cameraWorldZ };

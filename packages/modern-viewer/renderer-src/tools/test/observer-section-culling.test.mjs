@@ -107,10 +107,16 @@ test('empty-mesh all-air sections keep open visibility for BFS and solid zero-ma
   const manager = {
     sectionOcclusionCull: cull,
     worldRenderer: { loadedChunks },
+    meshes: new Set(),
     markCullDirty() { dirty++; },
     updateCullDirtyFromCamera() {},
     updateSection(sectionKey, geometryData) {
-      if ((geometryData?.blocksCount ?? 0) === 0) { cull.unregisterSection(sectionKey); return null; }
+      if (geometryData.blocksCount === 0) {
+        // The real manager releases a cull registration only when a mesh object exists.
+        if (this.meshes.delete(sectionKey)) cull.unregisterSection(sectionKey);
+        return null;
+      }
+      this.meshes.add(sectionKey);
       cull.registerSection(sectionKey, geometryData.visibilitySet, geometryData.sx, geometryData.sy, geometryData.sz);
       return { sectionKey };
     },
@@ -127,8 +133,13 @@ test('empty-mesh all-air sections keep open visibility for BFS and solid zero-ma
   manager.updateSection('16,0,0', { blocksCount: 0, visibilitySet: 0, sx: 24, sy: 8, sz: 8 });
   assert.equal(cull.update(params).has('32,0,0'), false, 'zero-mask solid empty section blocks BFS visibility');
 
+  manager.updateSection('16,0,0', { blocksCount: 0, sx: 16, sy: 0, sz: 0 });
+  assert.equal(cull.hasRegisteredSection('16,0,0'), false, 'missing mask clears prior evidence');
+  manager.updateSection('16,0,0', { blocksCount: 0, visibilitySet: open, sx: 16, sy: 0, sz: 0 });
   manager.onChunkRemovedFromGate('16,0');
   assert.equal(cull.hasRegisteredSection('16,0,0'), false);
+  manager.updateSection('16,0,0', { blocksCount: 0, visibilitySet: open, sx: 16, sy: 0, sz: 0 });
+  assert.equal(cull.hasRegisteredSection('16,0,0'), false, 'a late worker geometry result cannot restore an unloaded column');
   controller.dispose();
 });
 
@@ -144,9 +155,18 @@ test('camera close to a section boundary seeds adjacent open section without lea
   cull.registerSection('16,0,0', 0, 24, 8, 8);
   cull.registerSection('32,0,0', open, 40, 8, 8);
 
-  const visible = cull.update({ smartCull: true, cameraWorldX: 15, cameraWorldY: 8, cameraWorldZ: 1, viewDistance: 6, sectionHeight: 16, worldMinY: 0, worldMaxY: 256 });
+  const visible = cull.update({ smartCull: true, cameraWorldX: 14.25, cameraWorldY: 8, cameraWorldZ: 1.75, viewDistance: 6, sectionHeight: 16, worldMinY: 0, worldMaxY: 256 });
   assert.equal(controller.diagnostics.mode, 'camera-boundary');
   assert.equal(visible.has('0,0,-32'), true, 'adjacent open section at (0,0,-16) is seeded and reveals (0,0,-32)');
   assert.equal(visible.has('32,0,0'), false, 'adjacent solid zero-mask wall at (16,0,0) stays unseeded and occluded');
+  controller.dispose();
+});
+
+test('re-enabling culling in the same camera section restores occlusion', () => {
+  const { cull, controller, params, setRoom } = fixture();
+  setRoom(null);
+  assert.equal(cull.update(params).has('64,0,0'), false);
+  assert.equal(cull.update({ ...params, smartCull: false }).has('64,0,0'), true);
+  assert.equal(cull.update(params).has('64,0,0'), false);
   controller.dispose();
 });

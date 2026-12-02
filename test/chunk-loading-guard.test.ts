@@ -26,4 +26,11 @@ describe('missingLoadedChunkOrigins', () => {
       { x: -32, z: -32 },
     ])
   })
+
+  it('limits repair to the protocol cap and ignores a non-finite window', () => {
+    const center = { x: 2, z: 2 };
+    expect(missingLoadedChunkOrigins(center, 60, {}, 60)).toHaveLength(12);
+    expect(missingLoadedChunkOrigins(center, Infinity, {})).toEqual([]);
+    expect(missingLoadedChunkOrigins(center, 2, {}, 0)).toEqual([]);
+  })
 })

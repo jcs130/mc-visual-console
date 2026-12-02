@@ -13,10 +13,14 @@ export function pendingChunkOrigins(center, distance, finishedChunks) {
   return result;
 }
 
-export function missingLoadedChunkOrigins(center, distance, loadedChunks, maxCount = 12) {
-  if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.z)) return [];
-  const radius = Math.max(0, Math.floor(Number(distance) || 0));
-  const limit = Math.max(1, Math.floor(Number(maxCount) || 12));
+const MAX_REPAIR_COLUMNS = 12;
+const MAX_REPAIR_RADIUS = 12;
+
+export function missingLoadedChunkOrigins(center, distance, loadedChunks, maxCount = MAX_REPAIR_COLUMNS) {
+  if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.z) ||
+      !Number.isFinite(distance) || distance < 0 || !Number.isFinite(maxCount) || maxCount < 1) return [];
+  const radius = Math.min(MAX_REPAIR_RADIUS, Math.floor(distance));
+  const limit = Math.min(MAX_REPAIR_COLUMNS, Math.floor(maxCount));
   const cx = Math.floor(center.x / 16);
   const cz = Math.floor(center.z / 16);
   const missing = [];

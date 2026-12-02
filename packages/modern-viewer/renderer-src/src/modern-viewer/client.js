@@ -316,7 +316,9 @@ function refreshChunkLoadingGuards() {
       const missing = missingLoadedChunkOrigins(latestPosition.pos, Math.max(0, renderDistance - 1), world.loadedChunks, 12);
       if (missing.length > 0) {
         lastMissingChunkRequestAt = now;
-        socket.emit("requestMissingChunks", { chunks: missing });
+        // Discard repairs when the connection is unavailable. The next guard pass
+        // will use the current position instead of replaying a stale request.
+        socket.volatile.emit("requestMissingChunks", { chunks: missing });
       }
     }
   }
