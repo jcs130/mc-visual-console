@@ -41,6 +41,24 @@ test('a budgeted map sees geometry from its captured instant even when live bloc
   assert.equal(grid.block(1,64,1),air);grid.remove(0,0);assert.equal(snap.block(1,64,1),stone);
   assert.equal(grid.readers.size,1);snap.release();assert.equal(grid.readers.size,0);
 });
+
+test('a snapshot pins both decoded and unread columns across replacement and removal',()=>{
+  const grid=new SightGrid('1.20.6');let decodes=0;
+  grid.Chunk={fromJson(raw){decodes++;return {getBlock:()=>raw==='original'?stone:air,getBlockStateId:()=>raw==='original'?1:0};}};
+  grid.ingest({x:0,z:0,chunk:'original'});
+  grid.ingest({x:16,z:0,chunk:'original'});
+  assert.equal(grid.block(1,64,1),stone);
+  const snap=grid.snapshot();
+  assert.equal(decodes,1,'snapshot does not decode the unread column');
+  grid.ingest({x:0,z:0,chunk:'replacement'});
+  grid.remove(16,0);
+  assert.equal(grid.block(1,64,1),air);
+  assert.equal(grid.block(17,64,1),null);
+  assert.equal(snap.block(1,64,1),stone);
+  assert.equal(snap.block(17,64,1),stone);
+  assert.equal(decodes,3,'only the original unread column needed decoding during snapshot reads');
+  snap.release();
+});
 test('sight requires real clear geometry and observer-facing evidence, never unloaded or wall-hidden entities',()=>{
   const mob={pos:{x:.5,y:64,z:-5},height:1.8};
   assert.equal(visibleEntity(ground,self,mob),true);

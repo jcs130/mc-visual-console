@@ -10,19 +10,28 @@ const posKey=(x,z)=>`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`;
  * never exposed as perception. Unknown columns/geometry fail closed. */
 export class SightGrid {
   constructor(version){this.Chunk=chunks(version);this.columns=new Map();this.rawColumns=new Map();this.tops=new Map();this.blocks=new Map();this.readers=new Set();this.revision=0;this.minY=-64;this.maxY=320;}
+  decodeColumn(entry){
+    if(entry.raw!==undefined){
+      const raw=entry.raw;
+      delete entry.raw;
+      try{entry.column=this.Chunk.fromJson(raw);}catch{entry.column=null;}
+    }
+    return entry.column??null;
+  }
   column(key){
     const existing=this.columns.get(key);
     if(existing)return existing;
-    const raw=this.rawColumns.get(key);
-    if(!raw)return null;
+    const entry=this.rawColumns.get(key);
+    if(!entry)return null;
     this.rawColumns.delete(key);
-    try{const col=this.Chunk.fromJson(raw);this.columns.set(key,col);return col;}
-    catch{return null;}
+    const col=this.decodeColumn(entry);
+    if(col)this.columns.set(key,col);
+    return col;
   }
   ingest(data){
     if(data.worldConfig){this.minY=data.worldConfig.minY;this.maxY=this.minY+data.worldConfig.worldHeight;}
     const key=`${data.x},${data.z}`;
-    this.columns.delete(key);this.rawColumns.set(key,data.chunk);this.blocks.clear();this.tops.clear();this.revision++;
+    this.columns.delete(key);this.rawColumns.set(key,{raw:data.chunk});this.blocks.clear();this.tops.clear();this.revision++;
   }
   remove(x,z){const key=`${x},${z}`;this.columns.delete(key);this.rawColumns.delete(key);this.tops.clear();this.blocks.clear();this.revision++;}
   update(pos,stateId){
@@ -37,14 +46,22 @@ export class SightGrid {
     const snap=Object.create(SightGrid.prototype),edits=new Map();
     Object.assign(snap,{columns:new Map(),rawColumns:new Map(),tops:new Map(),blocks:new Map(),minY:this.minY,maxY:this.maxY,revision:this.revision});
     const key=p=>`${p.x},${p.y},${p.z}`;
-    for(const id of new Set([...this.columns.keys(),...this.rawColumns.keys()])){
-      const old=new Map();edits.set(id,old);
+    const capture=(id,entry)=>{
+      const old=new Map();
+      edits.set(id,{entry,old});
       snap.columns.set(id,{
-        getBlock:p=>old.get(key(p))?.block??this.column(id)?.getBlock(p),
-        getBlockStateId:p=>old.get(key(p))?.stateId??this.column(id)?.getBlockStateId(p),
+        getBlock:p=>old.get(key(p))?.block??this.decodeColumn(entry)?.getBlock(p),
+        getBlockStateId:p=>old.get(key(p))?.stateId??this.decodeColumn(entry)?.getBlockStateId(p),
       });
-    }
-    const reader={beforeUpdate(id,col,p){const old=edits.get(id),cellKey=key(p);if(old&&!old.has(cellKey))old.set(cellKey,{block:col.getBlock(p),stateId:col.getBlockStateId(p)});}};
+    };
+    for(const [id,col] of this.columns)capture(id,{column:col});
+    for(const [id,entry] of this.rawColumns)capture(id,entry);
+    const reader={beforeUpdate(id,col,p){
+      const snapshot=edits.get(id);
+      if(snapshot?.entry.column!==col)return;
+      const cellKey=key(p);
+      if(!snapshot.old.has(cellKey))snapshot.old.set(cellKey,{block:col.getBlock(p),stateId:col.getBlockStateId(p)});
+    }};
     this.readers.add(reader);snap.release=()=>{this.readers.delete(reader);};return snap;
   }
   block(x,y,z){
