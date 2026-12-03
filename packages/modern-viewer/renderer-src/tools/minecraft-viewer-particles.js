@@ -184,6 +184,7 @@ function cortiAnimateServerParticles(now) {
 
 if (typeof socket !== 'undefined') socket.on('presentationEvent', event => {
   if (!event || typeof event.kind !== 'string') return;
+  // Status refreshes belong to the HUD. Actual server particles use their own stream.
   if (event.kind === 'particle') cortiSpawnParticleBurst(event);
   else if (event.kind === 'explosion') cortiSpawnExplosion(event);
   else if (event.kind === 'world_event') {
@@ -191,8 +192,8 @@ if (typeof socket !== 'undefined') socket.on('presentationEvent', event => {
       3000: 'portal', 3001: 'dragon' })[event.effectId] || 'neutral';
     cortiSpawnParticleBurst({ name, position: event.position,
       spread: { x: .4, y: .4, z: .4 }, speed: .24, count: name === 'neutral' ? 5 : 18 });
-  } else if (event.position && ['skill', 'quest', 'achievement', 'effect'].includes(event.kind)) {
-    cortiSpawnParticleBurst({ name: event.kind === 'skill' ? 'arcane' : event.kind === 'effect' ? event.name : 'life',
+  } else if (event.position && ['skill', 'quest', 'achievement'].includes(event.kind)) {
+    cortiSpawnParticleBurst({ name: event.kind === 'skill' ? 'arcane' : 'life',
       position: event.position, spread: { x: .7, y: .5, z: .7 }, speed: .25, count: 22 });
   } else if (event.kind === 'pickup' && event.position) {
     cortiSpawnParticleBurst({ name: 'life', position: event.position,
