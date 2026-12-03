@@ -57,7 +57,15 @@ test('the bundled Mineflayer presentationEvent particle layer obeys the same swi
   const particle=context.MinecraftViewerParticles,deliver=handlers.get('presentationEvent');
   const sample={kind:'particle',name:'flame',count:10,position:{x:0,y:65,z:0}};
   deliver(sample);assert.equal(particle.getDiagnostics().allocated,false);assert.equal(frames.size,0);
-  particle.setEnabled(true);deliver(sample);
+  particle.setEnabled(true);
+  for (let n = 0; n < 50; n++) {
+    for (const name of ['night_vision', 'luck']) {
+      deliver({ kind: 'effect', self: true, active: true, name, durationTicks: 400, position: sample.position });
+    }
+  }
+  assert.equal(particle.getDiagnostics().allocated, false, 'repeated status packets only update the HUD');
+  assert.equal(frames.size, 0);
+  deliver(sample);
   assert.equal(particle.getDiagnostics().particles,10);assert.equal(frames.size,1);
   const cloud=scene.children[0];let disposed=0;
   cloud.geometry.addEventListener('dispose',()=>disposed++);cloud.material.addEventListener('dispose',()=>disposed++);
