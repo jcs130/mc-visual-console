@@ -1,4 +1,5 @@
 import{patchForceTranslucentMesher}from'./force-translucent-mesher.mjs';
+import{patchMesherWorker}from'./mesher-worker-patch.mjs';
 import {chunk262Plugin} from './chunk-26.2-compat.mjs';
 /** Build the JS mesher with a 1.20.6 biome palette for tinted terrain faces. */
 import { createRequire } from 'node:module'
@@ -57,6 +58,10 @@ export async function buildBiomeMesherWorker(sourceRoot, outputRoot, minecraftDa
     plugins: [chunk262Plugin,
       { name: 'cortico-1.20.6-biome-tints', setup(context) {
         const nativeModule=JSON.stringify(fileURLToPath(new URL('./native-biome-worker.mjs',import.meta.url)))
+        context.onLoad({filter:/[\\/]mesher-legacy[\\/]mesher\.ts$/},async ({path:file})=>({
+          loader:'ts',
+          contents:patchMesherWorker(await readFile(file,'utf8')),
+        }))
         context.onLoad({filter:/[\\/]mesher-shared[\\/]world\.ts$/},async ({path:file})=>{
           const source=(await readFile(file,'utf8')).replaceAll('\r\n','\n')
           const anchor='    const chunk = this.Chunk.fromJson(json)'

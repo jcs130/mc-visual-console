@@ -15,6 +15,24 @@ test('sight collision cache avoids repeated decoding and invalidates on update, 
   grid.clear();assert.equal(grid.columns.size,0);
 });
 
+test('sight grid defers Chunk.fromJson until a column is queried and keeps snapshot/update parity',()=>{
+  const grid=new SightGrid('1.20.6');
+  let decodes=0,current=stone,stateId=1;
+  grid.Chunk={fromJson(raw){decodes++;return {getBlock:()=>current,getBlockStateId:()=>stateId,setBlockStateId:(_pos,n)=>{stateId=n;current=n===0?air:stone;}};}};
+  grid.ingest({x:0,z:0,chunk:'{"mock":1}',worldConfig:{minY:-64,worldHeight:384}});
+  assert.equal(decodes,0,'ingest stores raw column without eager decode');
+  assert.equal(grid.columns.size,0);
+  assert.equal(grid.rawColumns.size,1);
+  const snap=grid.snapshot();
+  assert.equal(decodes,0,'snapshot keeps unseen columns undecoded');
+  assert.equal(snap.block(1,64,1),stone);
+  assert.equal(decodes,1,'first query decodes column once');
+  grid.update({x:1,y:64,z:1},0);
+  assert.equal(grid.block(1,64,1),air);
+  assert.equal(snap.block(1,64,1),stone,'snapshot preserves pre-update block after lazy decode');
+  snap.release();
+});
+
 test('a budgeted map sees geometry from its captured instant even when live blocks or columns change',()=>{
   const grid=new SightGrid('1.20.6');let block=stone,stateId=1;
   grid.columns.set('0,0',{getBlock:()=>block,getBlockStateId:()=>stateId,setBlockStateId:n=>{block=air;stateId=0;}});
@@ -22,6 +40,24 @@ test('a budgeted map sees geometry from its captured instant even when live bloc
   assert.equal(snap.block(1,64,1),stone);assert.equal(snap.columns.get('0,0').getBlockStateId({x:1,y:64,z:1}),1);
   assert.equal(grid.block(1,64,1),air);grid.remove(0,0);assert.equal(snap.block(1,64,1),stone);
   assert.equal(grid.readers.size,1);snap.release();assert.equal(grid.readers.size,0);
+});
+
+test('a snapshot pins both decoded and unread columns across replacement and removal',()=>{
+  const grid=new SightGrid('1.20.6');let decodes=0;
+  grid.Chunk={fromJson(raw){decodes++;return {getBlock:()=>raw==='original'?stone:air,getBlockStateId:()=>raw==='original'?1:0};}};
+  grid.ingest({x:0,z:0,chunk:'original'});
+  grid.ingest({x:16,z:0,chunk:'original'});
+  assert.equal(grid.block(1,64,1),stone);
+  const snap=grid.snapshot();
+  assert.equal(decodes,1,'snapshot does not decode the unread column');
+  grid.ingest({x:0,z:0,chunk:'replacement'});
+  grid.remove(16,0);
+  assert.equal(grid.block(1,64,1),air);
+  assert.equal(grid.block(17,64,1),null);
+  assert.equal(snap.block(1,64,1),stone);
+  assert.equal(snap.block(17,64,1),stone);
+  assert.equal(decodes,3,'only the original unread column needed decoding during snapshot reads');
+  snap.release();
 });
 test('sight requires real clear geometry and observer-facing evidence, never unloaded or wall-hidden entities',()=>{
   const mob={pos:{x:.5,y:64,z:-5},height:1.8};

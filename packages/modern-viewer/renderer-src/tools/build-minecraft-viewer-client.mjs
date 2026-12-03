@@ -1,4 +1,5 @@
 import {patchViewerQueueGate} from './viewer-queue-gate.mjs';
+import {patchViewerChunkRendering} from './viewer-chunk-rendering-patch.mjs';
 import {chunk262Plugin} from './chunk-26.2-compat.mjs';
 import {patchRendererMovement} from './minecraft-viewer-movement-patch.mjs';
 import {assertViewerVersion} from '../host/viewer-version.mjs';
@@ -332,7 +333,7 @@ const buildResult = await build({
         if (!original.includes(anchor) || !original.includes(glintAnchor) || !original.includes(equipmentAnchor) ||
             !original.includes(itemFallbackAnchor) || !original.includes(itemUnknownAnchor)) throw Error('minecraft-renderer 源码锚点已变化')
         correctedEntitySkeleton = true
-        const corrected = correctRendererWorldHeight(patchRendererAvatar(original.replace(anchor, `for(let _ of t.bones)if(_.parent&&c[_.parent]){
+        const corrected = patchViewerChunkRendering(correctRendererWorldHeight(patchRendererAvatar(original.replace(anchor, `for(let _ of t.bones)if(_.parent&&c[_.parent]){
           let pivot=t.bones.find(entry=>entry.name===_.parent)?.pivot;
           if(pivot){c[_.name].position.x-=pivot[0];c[_.name].position.y-=pivot[1];c[_.name].position.z-=pivot[2]}
           c[_.parent].add(c[_.name])
@@ -341,7 +342,7 @@ const buildResult = await build({
           .replace(equipmentAnchor, 'this.applyEntityRenderHints(i,e),(!t||s)&&this.updateEntityEquipment(i,e);')
           .replace(itemFallbackAnchor, 'let l=a=>a?.top??a;')
           .replace(itemUnknownAnchor,
-            'return o??(o=l(e.currentResources.itemsRenderer.getItemTexture("unknown"))),o??={type:"gui",slice:[0,0,16,16]},"type"in o?')))
+            'return o??(o=l(e.currentResources.itemsRenderer.getItemTexture("unknown"))),o??={type:"gui",slice:[0,0,16,16]},"type"in o?' ))));
         return { contents: patchOriginalWorldBanners(patchObsRendererAlpha(patchRendererPlayerSkin(patchRendererEntityDamage(patchRendererEntityVisibility(patchRendererMovement(corrected))))),version), loader: 'js', resolveDir: path.dirname(file) }
       })
       context.onLoad({ filter: /[\\/]modern-viewer[\\/]painting-variants\.js$/ }, () => ({ contents: changedPaintings, loader: 'js', resolveDir: path.dirname(paintingFile) }))

@@ -9,35 +9,63 @@ const posKey=(x,z)=>`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`;
 /** A private cache of received geometry used only for masking. Its contents are
  * never exposed as perception. Unknown columns/geometry fail closed. */
 export class SightGrid {
-  constructor(version){this.Chunk=chunks(version);this.columns=new Map();this.tops=new Map();this.blocks=new Map();this.readers=new Set();this.revision=0;this.minY=-64;this.maxY=320;}
+  constructor(version){this.Chunk=chunks(version);this.columns=new Map();this.rawColumns=new Map();this.tops=new Map();this.blocks=new Map();this.readers=new Set();this.revision=0;this.minY=-64;this.maxY=320;}
+  decodeColumn(entry){
+    if(entry.raw!==undefined){
+      const raw=entry.raw;
+      delete entry.raw;
+      try{entry.column=this.Chunk.fromJson(raw);}catch{entry.column=null;}
+    }
+    return entry.column??null;
+  }
+  column(key){
+    const existing=this.columns.get(key);
+    if(existing)return existing;
+    const entry=this.rawColumns.get(key);
+    if(!entry)return null;
+    this.rawColumns.delete(key);
+    const col=this.decodeColumn(entry);
+    if(col)this.columns.set(key,col);
+    return col;
+  }
   ingest(data){
     if(data.worldConfig){this.minY=data.worldConfig.minY;this.maxY=this.minY+data.worldConfig.worldHeight;}
-    this.blocks.clear();this.revision++;
-    try{this.columns.set(`${data.x},${data.z}`,this.Chunk.fromJson(data.chunk));this.tops.clear();}
-    catch{this.columns.delete(`${data.x},${data.z}`);this.tops.clear();}
+    const key=`${data.x},${data.z}`;
+    this.columns.delete(key);this.rawColumns.set(key,{raw:data.chunk});this.blocks.clear();this.tops.clear();this.revision++;
   }
-  remove(x,z){this.columns.delete(`${x},${z}`);this.tops.clear();this.blocks.clear();this.revision++;}
+  remove(x,z){const key=`${x},${z}`;this.columns.delete(key);this.rawColumns.delete(key);this.tops.clear();this.blocks.clear();this.revision++;}
   update(pos,stateId){
-    const col=this.columns.get(posKey(pos.x,pos.z)),p=new Vec3((Math.floor(pos.x)%16+16)%16,Math.floor(pos.y),(Math.floor(pos.z)%16+16)%16);
-    if(col)for(const reader of this.readers)reader.beforeUpdate(col,p);
+    const id=posKey(pos.x,pos.z),col=this.column(id),p=new Vec3((Math.floor(pos.x)%16+16)%16,Math.floor(pos.y),(Math.floor(pos.z)%16+16)%16);
+    if(col)for(const reader of this.readers)reader.beforeUpdate(id,col,p);
     col?.setBlockStateId(p,stateId);this.tops.clear();this.blocks.clear();this.revision++;
   }
-  clear(){this.columns.clear();this.tops.clear();this.blocks.clear();this.revision++;}
+  clear(){this.columns.clear();this.rawColumns.clear();this.tops.clear();this.blocks.clear();this.revision++;}
   /** Pin received geometry for one captured image, without copying whole chunks.
    * Rare block edits save their old cells until this private read is released. */
   snapshot(){
     const snap=Object.create(SightGrid.prototype),edits=new Map();
-    Object.assign(snap,{columns:new Map(),tops:new Map(),blocks:new Map(),minY:this.minY,maxY:this.maxY,revision:this.revision});
+    Object.assign(snap,{columns:new Map(),rawColumns:new Map(),tops:new Map(),blocks:new Map(),minY:this.minY,maxY:this.maxY,revision:this.revision});
     const key=p=>`${p.x},${p.y},${p.z}`;
-    for(const [id,col]of this.columns){
-      const old=new Map();edits.set(col,old);
-      snap.columns.set(id,{getBlock:p=>old.get(key(p))?.block??col.getBlock(p),getBlockStateId:p=>old.get(key(p))?.stateId??col.getBlockStateId(p)});
-    }
-    const reader={beforeUpdate(col,p){const old=edits.get(col),id=key(p);if(old&&!old.has(id))old.set(id,{block:col.getBlock(p),stateId:col.getBlockStateId(p)});}};
+    const capture=(id,entry)=>{
+      const old=new Map();
+      edits.set(id,{entry,old});
+      snap.columns.set(id,{
+        getBlock:p=>old.get(key(p))?.block??this.decodeColumn(entry)?.getBlock(p),
+        getBlockStateId:p=>old.get(key(p))?.stateId??this.decodeColumn(entry)?.getBlockStateId(p),
+      });
+    };
+    for(const [id,col] of this.columns)capture(id,{column:col});
+    for(const [id,entry] of this.rawColumns)capture(id,entry);
+    const reader={beforeUpdate(id,col,p){
+      const snapshot=edits.get(id);
+      if(snapshot?.entry.column!==col)return;
+      const cellKey=key(p);
+      if(!snapshot.old.has(cellKey))snapshot.old.set(cellKey,{block:col.getBlock(p),stateId:col.getBlockStateId(p)});
+    }};
     this.readers.add(reader);snap.release=()=>{this.readers.delete(reader);};return snap;
   }
   block(x,y,z){
-    const col=this.columns.get(posKey(x,z));if(!col)return null;
+    const col=this.column(posKey(x,z));if(!col)return null;
     if(y>=this.maxY||y<this.minY)return {name:'air',shapes:[]};
     // Thousands of neighbouring visibility rays revisit the same voxels. Cache
     // decoded collision shapes privately, invalidating on every geometry change.
@@ -49,7 +77,7 @@ export class SightGrid {
   top(x,z,layer){
     const minY=Math.max(this.minY,layer?.minY??this.minY),maxY=Math.min(this.maxY,layer?.maxY??this.maxY);
     const key=`${x},${z},${minY}:${maxY}`;if(this.tops.has(key))return this.tops.get(key);
-    const col=this.columns.get(posKey(x,z));if(!col)return null;
+    const col=this.column(posKey(x,z));if(!col)return null;
     const local=new Vec3((x%16+16)%16,Math.ceil(maxY)-1,(z%16+16)%16);
     for(;local.y>=Math.floor(minY);local.y--){
       const id=col.getBlockStateId(local);if(!id)continue;

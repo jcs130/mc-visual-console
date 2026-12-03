@@ -6,7 +6,7 @@ import {
 } from "minecraft-renderer/dist/minecraft-renderer.js";
 import { io } from "socket.io-client";
 import { installOriginalWorldBanners } from './original-world-banners.js';
-import { missingLoadedChunkOrigins, pendingChunkOrigins } from "./chunk-loading-guard.js";
+import { missingLoadedChunkOrigins, pendingChunkOrigins, stuckLoadedChunkOrigins, unrenderedGuardChunkOrigins } from "./chunk-loading-guard.js";
 import { captureOverview } from "./overview-capture.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
@@ -269,7 +269,29 @@ const chunkGuardMaterial = new MeshBasicMaterial({
 });
 let chunkGuardRoot = null;
 let chunkGuardTimer = null;
+let chunkGuardRefreshTimer = null;
 let lastMissingChunkRequestAt = 0;
+const columnLoadedAt = new Map();
+let lastWorkerSectionKey = "";
+
+function scheduleChunkLoadingGuardRefresh() {
+  if (chunkGuardRefreshTimer !== null) return;
+  chunkGuardRefreshTimer = setTimeout(() => {
+    chunkGuardRefreshTimer = null;
+    refreshChunkLoadingGuards();
+  }, 50);
+}
+
+function syncWorkerViewerPos(pos) {
+  const world = globalThis.world;
+  if (!world?.workers?.length || !pos) return;
+  const key = `${Math.floor(pos.x / 16)},${Math.floor(pos.y / 16)},${Math.floor(pos.z / 16)}`;
+  if (key === lastWorkerSectionKey) return;
+  lastWorkerSectionKey = key;
+  for (const worker of world.workers) {
+    worker.postMessage({ type: "viewerPos", x: pos.x, y: pos.y, z: pos.z });
+  }
+}
 
 function installChunkLoadingGuards() {
   const origin = globalThis.world?.sceneOrigin;
@@ -278,7 +300,7 @@ function installChunkLoadingGuards() {
   chunkGuardRoot.name = "__viewer_pending_chunks";
   origin.addAndTrack(chunkGuardRoot);
   chunkGuardRoot.position.set(0, 0, 0);
-  chunkGuardTimer = setInterval(refreshChunkLoadingGuards, 150);
+  chunkGuardTimer = setInterval(refreshChunkLoadingGuards, 250);
   window.addEventListener("pagehide", disposeChunkLoadingGuards, { once: true });
   refreshChunkLoadingGuards();
 }
@@ -290,7 +312,7 @@ function refreshChunkLoadingGuards() {
   const minY = Number.isFinite(bounds?.minY) ? bounds.minY : -64;
   const height = Number.isFinite(bounds?.worldHeight) ? bounds.worldHeight : 384;
   const wanted = new Set();
-  for (const { x, z } of pendingChunkOrigins(latestPosition.pos, renderDistance, world.finishedChunks)) {
+  for (const { x, z } of unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionObjects)) {
     const key = `${x},${z}`;
     wanted.add(key);
     let mesh = chunkLoadingGuards.get(key);
@@ -312,8 +334,16 @@ function refreshChunkLoadingGuards() {
   }
   if (rendererReady && worldPositionReady && socket.connected && !isObsOverlay) {
     const now = Date.now();
-    if (now - lastMissingChunkRequestAt >= 2000) {
-      const missing = missingLoadedChunkOrigins(latestPosition.pos, Math.max(0, renderDistance - 1), world.loadedChunks, 12);
+    const sh = world.getSectionHeight?.() ?? 16;
+    const minYRender = Math.floor(Math.max(minY, world.worldRendererConfig?.clipWorldBelowY ?? -Infinity) / sh) * sh;
+    for (const { x, z } of stuckLoadedChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionsWaiting, columnLoadedAt, now, 2000, 8)) {
+      columnLoadedAt.set(`${x},${z}`, now);
+      for (let y = minYRender; y < minY + height; y += sh) {
+        if (!world.finishedSections?.[`${x},${y},${z}`]) world.setSectionDirty(new Vec3(x, y, z));
+      }
+    }
+    if (now - lastMissingChunkRequestAt >= 1000) {
+      const missing = missingLoadedChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, 16);
       if (missing.length > 0) {
         lastMissingChunkRequestAt = now;
         // Discard repairs when the connection is unavailable. The next guard pass
@@ -327,6 +357,8 @@ function refreshChunkLoadingGuards() {
 function disposeChunkLoadingGuards() {
   if (chunkGuardTimer !== null) clearInterval(chunkGuardTimer);
   chunkGuardTimer = null;
+  if (chunkGuardRefreshTimer !== null) clearTimeout(chunkGuardRefreshTimer);
+  chunkGuardRefreshTimer = null;
   if (chunkGuardRoot) globalThis.world?.sceneOrigin?.removeAndUntrack(chunkGuardRoot);
   chunkGuardRoot = null;
   chunkLoadingGuards.clear();
@@ -356,10 +388,14 @@ function installChunkDiagnostics() {
       : [];
     const shown = pending.slice(0, 5).map(({ x, z }) => `${x},${z}`).join("  ") || "none";
     const stream = latestChunkStreamState;
+    const manager = world?.chunkMeshManager;
+    const gpuPending = (manager?.globalLegacyBuffer?.pendingRanges?.length ?? 0) + (manager?.globalLegacyBlendBuffer?.pendingRanges?.length ?? 0);
+    const cullVisible = observerSectionCulling?.diagnostics?.visibleSections ?? "-";
     chunkDiagnosticsElement.textContent = [
       `chunk render · ${viewMode} · center ${latestPosition ? `${Math.floor(latestPosition.pos.x / 16)},${Math.floor(latestPosition.pos.z / 16)}` : "waiting"}`,
       `server stream ${stream ? `${stream.streamed}/${stream.expected} · retry ${stream.retried} · ${Math.max(0, Date.now() - stream.at)}ms ago` : "waiting"}`,
       `client chunks received ${received} · meshed ${meshed} · guarded ${chunkLoadingGuards.size} · pending sections ${world?.sectionsWaiting?.size ?? 0}`,
+      `queue ${world?.messageQueue?.length ?? 0} · gpu pending ${gpuPending} · cull visible ${cullVisible}`,
       `pending near view ${pending.length}${pending.length ? ` · ${shown}` : ""}`,
       `atlas animation ${formatAtlasAnimationDiagnostics(globalThis.atlasAnimationDiagnostics?.())}`,
       `smart cull ${world?.isSmartCullEnabled?.() === false ? "off" : "on"} · cutaway ${dungeonOcclusionDiagnostics.applied ? "active" : "clear"} (${dungeonOcclusionDiagnostics.lastReason || "not checked"})`,
@@ -818,6 +854,8 @@ const stopConnectionStatus = installViewerConnectionStatus(socket, {
 window.addEventListener("beforeunload", stopConnectionStatus, { once: true });
 socket.on("viewerReset", () => {
   perceptionGrid?.clear();
+  columnLoadedAt.clear();
+  lastWorkerSectionKey = "";
   resetObsHands();
   fishingCatchHud.reset();
   setTimeout(() => window.location.reload(), 250);
@@ -919,26 +957,31 @@ socket.on("viewerEffect", (event) => {
 socket.on("loadChunk", (data) => {
   if (isObsOverlay) return;
   if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.z)) return;
+  const key = `${data.x},${data.z}`;
+  if (typeof columnLoadedAt !== "undefined") columnLoadedAt.set(key, Date.now());
   const normalized = normalizeChunk(data);
   perceptionGrid?.ingest(normalized);
   dungeonRoomCoverCache?.ingestColumn(data.x, data.z, normalized.chunk);
   if (rendererReady && worldPositionReady) {
     worldView.emit("loadChunk", normalized);
-    refreshChunkLoadingGuards();
+    if (typeof scheduleChunkLoadingGuardRefresh === "function") scheduleChunkLoadingGuardRefresh();
+    else refreshChunkLoadingGuards();
     scheduleDungeonOcclusionCheck();
   }
-  else pendingChunks.set(`${data.x},${data.z}`, { type: "load", data: normalized });
+  else pendingChunks.set(key, { type: "load", data: normalized });
 });
 
 socket.on("unloadChunk", (data) => {
   if (isObsOverlay) return;
   if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.z)) return;
   const key = `${data.x},${data.z}`;
+  if (typeof columnLoadedAt !== "undefined") columnLoadedAt.delete(key);
   perceptionGrid?.remove(data.x,data.z);
   dungeonRoomCoverCache?.removeColumn(data.x, data.z);
   if (rendererReady && worldPositionReady) {
     worldView.emit("unloadChunk", data);
-    refreshChunkLoadingGuards();
+    if (typeof scheduleChunkLoadingGuardRefresh === "function") scheduleChunkLoadingGuardRefresh();
+    else refreshChunkLoadingGuards();
     scheduleDungeonOcclusionCheck();
   }
   else pendingChunks.set(key, { type: "unload", data });
@@ -1015,7 +1058,7 @@ async function initializeRenderer(version) {
     globalThis.mcData = mcData;
     globalThis.loadedData = mcData;
 
-    const workers = isObsOverlay ? 1 : Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
+    const workers = isObsOverlay ? 1 : Math.max(1, Math.min(4, navigator.hardwareConcurrency || 4));
     viewer = new AppViewer(
       {
         config: {
@@ -1029,7 +1072,7 @@ async function initializeRenderer(version) {
           paused: isObsOverlay,
           wasmMesher: useWasmMesher,
           mesherWorkers: workers,
-          addChunksBatchWaitTime: 25,
+          addChunksBatchWaitTime: 50,
           enableLighting: true,
           smoothLighting: true,
           shadingTheme: "vanilla",
@@ -1318,8 +1361,10 @@ function applyPosition(instant = false, animatedFrame = false) {
     );
   }
   if (!animatedFrame) {
+    if (typeof syncWorkerViewerPos === "function") syncWorkerViewerPos(latestPosition.pos);
     worldView.emit("chunkPosUpdate", { pos: latestPosition.pos });
-    refreshChunkLoadingGuards();
+    if (typeof scheduleChunkLoadingGuardRefresh === "function") scheduleChunkLoadingGuardRefresh();
+    else refreshChunkLoadingGuards();
   }
   if (!animatedFrame && isFirstPersonView && pendingPlayerEntity) {
     pendingPlayerEntity = { ...pendingPlayerEntity, pos, position: pos, yaw, pitch };
