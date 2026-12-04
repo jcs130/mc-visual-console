@@ -16,6 +16,7 @@ test('only probes the configured origin on demand and binds it to the same sourc
     assert.deepEqual(calls,['http://performance.invalid:8107/identity']);
     assert.deepEqual(JSON.parse(res.body),{available:false,sourceId:'my-bot'});
     const overlay=response();await relay.handle({headers:{}},overlay,'/overlay');assert.equal(overlay.code,503);
+    const performance=response();await relay.handle({headers:{}},performance,'/overlay/performance.json');assert.equal(performance.code,503);
     assert.equal(calls.length,1);
     relay.close();await relay.handle({headers:{}},response(),'/speech-source');assert.equal(calls.length,1);
   }finally{relay.close();globalThis.fetch=original;}
