@@ -72,6 +72,9 @@ const outputRoot = path.resolve(outputArg)
 const renderAssets = path.join(outputRoot, 'render-assets')
 const sourceManifest = JSON.parse(await readFile(path.join(outputRoot, 'public', 'asset-source.json'), 'utf8'))
 const version = sourceManifest.minecraftVersion
+// A static inventory thumbnail uses one original frame when the version only exports numbered textures.
+const compassIcon = ['compass.png', 'compass_16.png']
+  .find(name => Object.hasOwn(sourceManifest.iconHashes ?? {}, name))
 const animationManifest = await readFile(path.join(outputRoot, 'public', 'atlas-animations.json'), 'utf8')
   .then(JSON.parse).catch(error => { if (error.code === 'ENOENT') return null; throw error })
 if (animationManifest && (animationManifest.minecraftVersion !== version || animationManifest.schemaVersion !== 1)) {
@@ -276,6 +279,7 @@ const buildResult = await build({
   entryPoints: [clientFile], bundle: true, define: {
     'process.env.NODE_ENV': '"production"',
     'globalThis.bundledAtlasAnimationManifest': JSON.stringify(animationManifest),
+    'globalThis.bundledCompassIcon': JSON.stringify(compassIcon ? `/icons/${compassIcon}` : null),
     'globalThis.itemAppearancePackAvailable': JSON.stringify(itemAppearances !== null),
   },
   format: 'esm', legalComments: 'none', loader: { '.png': 'dataurl' }, minify: true,

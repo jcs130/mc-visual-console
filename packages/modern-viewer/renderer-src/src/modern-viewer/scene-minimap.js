@@ -81,6 +81,8 @@ export function mapTerrainRoots(world) {
   return roots;
 }
 
+class MinimapTerrainPending extends Error {}
+
 /** A small offscreen terrain pass. Reuses the main scene/meshes/texture atlas;
  * no second world, chunk subscription, PNG encoding or visible camera switch. */
 export class MinimapTerrain {
@@ -95,9 +97,9 @@ export class MinimapTerrain {
   }
   capture(world, spec, {asyncRead=false}={}) {
     const renderer=world?.renderer, origin=world?.sceneOrigin;
-    if (!renderer || !origin || !world.cameraWorldPos || !world.render) throw Error('地形渲染器尚未就绪');
+    if (!renderer || !origin || !world.cameraWorldPos || !world.render) throw new MinimapTerrainPending('地形渲染器尚未就绪');
     const coverage=overviewCoverage(spec.bounds,world.finishedChunks);
-    if (!coverage.meshed) throw Error('附近区块尚未加载');
+    if (!coverage.meshed) throw new MinimapTerrainPending('附近区块地形尚未就绪');
     const minY=world.worldSizeParams.minY, maxY=minY+world.worldSizeParams.worldHeight;
     const config=world.displayOptions?.inWorldRenderingConfig;
     const old={camera:world.camera,pos:{...world.cameraWorldPos},origin:[origin.x,origin.y,origin.z],
@@ -254,7 +256,8 @@ export function installSceneMinimap({document,window,root,getWorld,getState,visi
   function reset(){generation++;clear();binding=null;last=0;next=0;failures=0;delete root.dataset.mapReason;if(caption)caption.textContent='地图同步中';}
   const failed=(error,job)=>{
     if(disposed||job!==generation)return;
-    failures++;root.dataset.mapReason=String(error?.message??'地形暂不可用').slice(0,120);
+    failures=error instanceof MinimapTerrainPending?0:failures+1;
+    root.dataset.mapReason=String(error?.message??'地形暂不可用').slice(0,120);
     if(!frame||performance.now()-last>5000)clear();
     next=Math.max(next,performance.now()+1500);
   };

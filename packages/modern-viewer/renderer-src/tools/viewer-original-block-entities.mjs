@@ -5,13 +5,14 @@ import {bakeFaces} from '../src/native-viewer/model-loader.js';
 import {ORIGINAL_MODEL_LAYERS_SHA256} from '../src/native-viewer/native-original-model-layers.js';
 import {UNSUPPORTED_POT_PATTERN} from '../src/modern-viewer/special-block-materials.js';
 
-// CPU-baked polygons from the original, hash-verified 1.21.1 client. Particle-only
-// JSON models are not the visible geometry of these BlockEntityRenderers.
+// Particle-only JSON models are not the visible geometry of these BlockEntityRenderers.
 export async function withOriginalBlockEntityModels(source, version) {
-  if (version !== '1.21.1') return source;
+  if (version !== '1.21.1' && version !== '1.21.11') return source;
   const bytes = await fs.readFile(new URL('../../asset-packs/vanilla-1.21.1/assets/minecraft/native/client-model-layers.json', import.meta.url));
   if (createHash('sha256').update(bytes).digest('hex') !== ORIGINAL_MODEL_LAYERS_SHA256) throw Error('ORIGINAL_BLOCK_ENTITY_SOURCE_MISMATCH');
-  return addOriginalBlockEntityModels(source, JSON.parse(bytes));
+  const original = JSON.parse(bytes);
+  const withBoxes = addOriginalShulkerBoxModels(source, original);
+  return version === '1.21.1' ? addOriginalBlockEntityModels(withBoxes, original) : withBoxes;
 }
 
 export function originalLayerBlockModel(original, layerKey, texture, transform = new THREE.Matrix4()) {
@@ -56,6 +57,58 @@ export function originalLayerBlockModel(original, layerKey, texture, transform =
   return {textures:{original:texture},elements};
 }
 const round = v=>Math.round(v*1e5)/1e5;
+
+const shulkerBoxColors = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray',
+  'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'];
+
+function addOriginalShulkerBoxModels(source, original) {
+  const colors = ['', ...shulkerBoxColors].filter(color => {
+    const name = color ? `${color}_shulker_box` : 'shulker_box';
+    const model = `block/${name}`;
+    return source.blockstates.latest[name]?.variants?.['']?.model === model &&
+      source.models.latest[model]?.textures?.particle && !source.models.latest[model].elements?.length;
+  });
+  if (!colors.length) return source;
+
+  // The 1.21.11 client still uses the 1.21.1 shell dimensions, texture offsets
+  // and pivots. Its block layer omits the mob's head. This is the closed pose.
+  const layerKey = 'minecraft:shulker#main';
+  const layer = original.layers[layerKey];
+  const shellPart = name => ({ layers: { [layerKey]: {
+    ...layer, parts: layer.parts.filter(part => part.path === 'root' || part.path === `root/${name}`),
+  } } });
+  const lidLayer = shellPart('lid'), baseLayer = shellPart('base');
+  const shellTexture = 'block/entity/shulker/shulker';
+  const models = { ...source.models.latest }, states = { ...source.blockstates.latest };
+  const facings = { up: [0, 0, 0], down: [Math.PI, 0, 0],
+    north: [Math.PI / 2, 0, Math.PI], south: [Math.PI / 2, 0, 0],
+    west: [Math.PI / 2, 0, Math.PI / 2], east: [Math.PI / 2, 0, -Math.PI / 2] };
+  for (const [facing, rotation] of Object.entries(facings)) {
+    const transform = new THREE.Matrix4().makeTranslation(8, 8, 8)
+      .multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...rotation, 'XYZ')))
+      .multiply(new THREE.Matrix4().makeScale(.9995, -.9995, -.9995))
+      .multiply(new THREE.Matrix4().makeTranslation(0, -16, 0));
+    const key = `block/viewer/original/shulker_shell_${facing}`;
+    const lid = originalLayerBlockModel(lidLayer, layerKey, shellTexture, transform);
+    // The closed base and lid overlap. Keep the base just inside the lid to
+    // avoid two coplanar textured faces fighting in the chunk mesh.
+    const inset = transform.clone().multiply(new THREE.Matrix4().makeScale(.999, 1, .999));
+    const base = originalLayerBlockModel(baseLayer, layerKey, shellTexture, inset);
+    models[key] = { elements: [...base.elements, ...lid.elements] };
+  }
+  for (const color of colors) {
+    const name = color ? `${color}_shulker_box` : 'shulker_box';
+    const texture = `block/entity/shulker/shulker${color ? `_${color}` : ''}`;
+    const variants = {};
+    for (const facing of Object.keys(facings)) {
+      const model = `block/viewer/original/${name}_${facing}`;
+      models[model] = { parent: `block/viewer/original/shulker_shell_${facing}`, textures: { original: texture } };
+      variants[`facing=${facing}`] = { model };
+    }
+    states[name] = { variants };
+  }
+  return { ...source, models: { ...source.models, latest: models }, blockstates: { ...source.blockstates, latest: states } };
+}
 
 export function addOriginalBlockEntityModels(source, original) {
   const models={...source.models.latest},states={...source.blockstates.latest};
