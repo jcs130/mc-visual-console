@@ -10,6 +10,7 @@ function cortiItemIconUrl(item) {
   if (typeof paperItemHeads !== 'undefined' && paperItemHeads.reserved(item)) return null;
   if(typeof paperItemAppearances!=='undefined' && paperItemAppearances.reserved(item))
     return paperItemAppearances.icon(item);
+  if (name === 'compass') return globalThis.bundledCompassIcon ?? null;
   return /^[a-z0-9_]+$/.test(name)?`/icons/${name}.png`:null;
 }
 function cortiDurability(item) {

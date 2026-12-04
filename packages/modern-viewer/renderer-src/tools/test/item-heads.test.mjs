@@ -107,6 +107,21 @@ test('all icon paths suppress generic player heads while known profiles load or 
   assert.equal(ctx.cortiItemIconUrl({ name: 'player_head' }), '/icons/player_head.png');
   assert.equal(ctx.cortiItemIconUrl({ name: 'stone' }), '/icons/stone.png');
 });
+test('compass inventory thumbnails use the versioned asset and preserve custom appearances', async () => {
+  const source = await readFile(new URL('../minecraft-viewer-item-icon.js', import.meta.url), 'utf8');
+  const ctx = {
+    bundledCompassIcon: '/icons/compass_16.png',
+    paperItemAppearances: {
+      reserved: item => item.customModelData === 7,
+      icon: () => '/item-appearances/icons/custom_compass.png',
+    },
+  };
+  runInNewContext(source, ctx);
+  assert.equal(ctx.cortiItemIconUrl({ name: 'minecraft:compass' }), '/icons/compass_16.png');
+  assert.equal(ctx.cortiItemIconUrl({ name: 'compass', customModelData: 7 }), '/item-appearances/icons/custom_compass.png');
+  ctx.bundledCompassIcon = null;
+  assert.equal(ctx.cortiItemIconUrl({ name: 'compass' }), null);
+});
 test('disposing a hand before its profile loads cannot revive an old model', async () => {
   let complete;
   const registry = new ItemHeadRenderer({ imageLoader: () => new Promise(resolve => { complete = resolve; }) });
