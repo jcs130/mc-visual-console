@@ -53,6 +53,25 @@ test('received terrain is shown without the old perception mask or analysis cont
   assert.equal(h.renders(),1,'one offscreen pass, no duplicate live-scene draw');
 });
 
+test('received columns with partial meshes keep the surface map in sync until a column is finished',async t=>{
+  const h=fixture(t);
+  h.world.loadedChunks={'0,0':true};
+  h.world.finishedSections={'0,64,0':true};
+  h.world.finishedChunks={};
+  h.map.draw();await settle();
+  assert.equal(h.caption.textContent,'地图同步中');
+  assert.equal(h.root.dataset.mapReason,'附近区块地形尚未就绪');
+  assert.equal(h.map.diagnostics().failures,0);
+  assert.equal(h.renders(),0);
+  h.world.finishedChunks={'0,0':true};
+  h.setTime(12000);h.map.draw();await settle();
+  assert.equal(h.map.diagnostics().source,'loaded-scene');
+  assert.equal(h.map.diagnostics().coverage.meshed,1);
+  assert.ok(h.map.diagnostics().coverage.missing.length>0);
+  assert.equal(h.root.dataset.mapReason,undefined);
+  assert.equal(h.renders(),1);
+});
+
 test('the player stays centered while true terrain positions shift, with unloaded columns hatched',t=>{
   const h=fixture(t),ctx=h.contexts[0],frame={canvas:{terrain:true},spec:mapSpec({x:-10,z:-20},48,256),coverage:{missing:[[-32,-32]]}};
   const self={pos:{x:-9,y:64,z:-22},yaw:Math.PI/2};
