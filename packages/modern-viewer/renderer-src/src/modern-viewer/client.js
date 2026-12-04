@@ -7,6 +7,7 @@ import {
 import { io } from "socket.io-client";
 import { installOriginalWorldBanners } from './original-world-banners.js';
 import { missingLoadedChunkOrigins, pendingChunkOrigins, stuckLoadedChunkOrigins, unrenderedGuardChunkOrigins } from "./chunk-loading-guard.js";
+import { blockModelDiagnostics } from "./block-model-diagnostics.js";
 import { captureOverview } from "./overview-capture.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
@@ -391,6 +392,7 @@ function installChunkDiagnostics() {
     const manager = world?.chunkMeshManager;
     const gpuPending = (manager?.globalLegacyBuffer?.pendingRanges?.length ?? 0) + (manager?.globalLegacyBlendBuffer?.pendingRanges?.length ?? 0);
     const cullVisible = observerSectionCulling?.diagnostics?.visibleSections ?? "-";
+    const models = blockModelDiagnostics(world?.blockStateModelInfo);
     chunkDiagnosticsElement.textContent = [
       `chunk render · ${viewMode} · center ${latestPosition ? `${Math.floor(latestPosition.pos.x / 16)},${Math.floor(latestPosition.pos.z / 16)}` : "waiting"}`,
       `server stream ${stream ? `${stream.streamed}/${stream.expected} · retry ${stream.retried} · ${Math.max(0, Date.now() - stream.at)}ms ago` : "waiting"}`,
@@ -398,6 +400,7 @@ function installChunkDiagnostics() {
       `queue ${world?.messageQueue?.length ?? 0} · gpu pending ${gpuPending} · cull visible ${cullVisible}`,
       `pending near view ${pending.length}${pending.length ? ` · ${shown}` : ""}`,
       `atlas animation ${formatAtlasAnimationDiagnostics(globalThis.atlasAnimationDiagnostics?.())}`,
+      `block model issues ${models.count}${models.count ? ` · ${models.examples[0].state}: ${models.examples[0].message}` : ""}`,
       `smart cull ${world?.isSmartCullEnabled?.() === false ? "off" : "on"} · cutaway ${dungeonOcclusionDiagnostics.applied ? "active" : "clear"} (${dungeonOcclusionDiagnostics.lastReason || "not checked"})`,
     ].join("\n");
   };
@@ -6364,6 +6367,9 @@ function publishDiagnostics(version) {
     },
     get chunks() {
       return viewer?.nonReactiveState?.world?.chunksLoadedCount || 0;
+    },
+    get blockModelIssues() {
+      return blockModelDiagnostics(globalThis.world?.blockStateModelInfo);
     },
     get chunkLoading() {
       const world = globalThis.world;

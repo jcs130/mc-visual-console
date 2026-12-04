@@ -55,10 +55,39 @@ test('original ModelPart polygons and UV survive conversion, including zero-thic
 
 test('other versions and unrelated original models stay unchanged',async()=>{
   assert.equal(await withOriginalBlockEntityModels(source,'1.20.6'),source);
-  assert.equal(await withOriginalBlockEntityModels(source,'1.21.11'),source);
+  const v12111=await withOriginalBlockEntityModels(source,'1.21.11');
+  assert.ok(v12111.blockstates.latest.decorated_pot===source.blockstates.latest.decorated_pot);
+  assert.ok(v12111.blockstates.latest.skeleton_skull===source.blockstates.latest.skeleton_skull);
   assert.equal(next.models.latest['block/stone'],source.models.latest['block/stone']);
   assert.equal(source.models.latest['block/decorated_pot'].elements,undefined);
   assert.equal(next.blockstates.latest.player_head,source.blockstates.latest.player_head);
+});
+
+test('all 1.21.11 shulker box colors and facings use the original shell atlas instead of missing material',async()=>{
+  const states=await json('../../../asset-packs/java-1.21.11/render-assets/blockStatesModels.json');
+  const textures=await json('../../../asset-packs/java-1.21.11/render-assets/blocksAtlases.json');
+  const legacy=module.exports.default(withViewerMissingMaterial(states),textures,'1.21.11');
+  const issues=[];
+  legacy.getAllResolvedModels0_1({name:'shulker_box',properties:{facing:'up'}},false,issues);
+  assert.ok(issues.some(issue=>issue.includes('No valid models')));
+
+  const fixed=await withOriginalBlockEntityModels(states,'1.21.11');
+  const resolved=module.exports.default(withViewerMissingMaterial(fixed),textures,'1.21.11');
+  const data12111=require('minecraft-data')('1.21.11'), Block12111=require('prismarine-block')('1.21.11');
+  const boxes=Object.values(data12111.blocksByName).filter(b=>/(?:^|_)shulker_box$/u.test(b.name));
+  assert.equal(boxes.length,17);
+  for(const {name,minStateId,maxStateId} of boxes){
+    assert.equal(maxStateId-minStateId+1,6,name);
+    const color=name==='shulker_box'?'':`_${name.replace(/_shulker_box$/u,'')}`;
+    for(let id=minStateId;id<=maxStateId;id++){
+      const block=Block12111.fromStateId(id,0), observed=[];
+      const models=resolved.getAllResolvedModels0_1({name,properties:block.getProperties()},false,observed);
+      assert.deepEqual([...observed],[],`${name}:${id}`);
+      const faces=models.flat(2).flatMap(model=>model.elements).flatMap(element=>Object.values(element.faces));
+      assert.equal(faces.length,12,`${name}:${id}`);
+      assert.ok(faces.every(face=>face.texture.debugName===`block/entity/shulker/shulker${color}`),`${name}:${id}`);
+    }
+  }
 });
 
 test('observed non-default pot patterns remain explicitly unavailable, never substituted with a blank pot',()=>{
