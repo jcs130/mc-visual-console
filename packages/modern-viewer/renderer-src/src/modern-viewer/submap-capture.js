@@ -9,15 +9,17 @@ import {
 } from './overview-capture.js';
 
 export const SUBMAP_SCHEMA = 'mc-submap/v1';
-export const SUBMAP_DEFAULT_WIDTH = 896;
+export const SUBMAP_DEFAULT_WIDTH = 1008;
 export const SUBMAP_DEFAULT_HEIGHT = 504;
 export const SUBMAP_DEFAULT_SPAN = 64;
 
 export const CARDINALS = Object.freeze([
-  { id: 'north', label: '北 N (-Z)', dx: 0, dz: -1, color: '#60efff' },
-  { id: 'east', label: '东 E (+X)', dx: 1, dz: 0, color: '#ffd166' },
-  { id: 'south', label: '南 S (+Z)', dx: 0, dz: 1, color: '#ff9f68' },
-  { id: 'west', label: '西 W (-X)', dx: -1, dz: 0, color: '#c4a7ff' },
+  { id: 'north', label: '北(-Z)', dx: 0, dy: 0, dz: -1, up: [0, 1, 0], color: '#60efff' },
+  { id: 'east', label: '东(+X)', dx: 1, dy: 0, dz: 0, up: [0, 1, 0], color: '#ffd166' },
+  { id: 'up', label: '上(+Y)', dx: 0, dy: 1, dz: 0, up: [0, 0, 1], color: '#7cf29c', vertical: true },
+  { id: 'south', label: '南(+Z)', dx: 0, dy: 0, dz: 1, up: [0, 1, 0], color: '#ff9f68' },
+  { id: 'west', label: '西(-X)', dx: -1, dy: 0, dz: 0, up: [0, 1, 0], color: '#c4a7ff' },
+  { id: 'down', label: '下(-Y)', dx: 0, dy: -1, dz: 0, up: [0, 0, -1], color: '#f497da', vertical: true },
 ]);
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
@@ -29,13 +31,14 @@ export function facingVectorFromYaw(yaw) {
   return { dx: -Math.sin(yaw), dz: -Math.cos(yaw) };
 }
 
-/** Return the closest cardinal id ('north'|'east'|'south'|'west') for a Mineflayer yaw. */
+/** Return the closest horizontal cardinal id ('north'|'east'|'south'|'west') for a Mineflayer yaw. */
 export function dominantCardinalFromYaw(yaw) {
   const vec = facingVectorFromYaw(yaw);
   if (!vec) return null;
   let best = CARDINALS[0];
   let bestDot = -Infinity;
   for (const c of CARDINALS) {
+    if (c.vertical) continue;
     const dot = vec.dx * c.dx + vec.dz * c.dz;
     if (dot > bestDot) {
       bestDot = dot;
@@ -50,17 +53,26 @@ export function submapLayout(width = SUBMAP_DEFAULT_WIDTH, height = SUBMAP_DEFAU
   const gap = 4;
   const bodyY = headerH;
   const bodyH = height - headerH;
-  const bevW = Math.min(bodyH, Math.floor(width * 0.52));
+  const bevW = Math.min(bodyH, Math.floor(width * 0.43));
   const bev = { x: 0, y: bodyY, width: bevW, height: bodyH };
   const rightX = bevW + gap;
   const rightW = width - rightX;
-  const tileW = Math.floor((rightW - gap) / 2);
+  const colW = Math.floor((rightW - 2 * gap) / 3);
+  const lastColW = rightW - 2 * colW - 2 * gap;
   const tileH = Math.floor((bodyH - gap) / 2);
+  const bottomH = bodyH - tileH - gap;
+  const cols = [
+    { x: rightX, width: colW },
+    { x: rightX + colW + gap, width: colW },
+    { x: rightX + 2 * (colW + gap), width: lastColW },
+  ];
   const tiles = [
-    { ...CARDINALS[0], x: rightX, y: bodyY, width: tileW, height: tileH },
-    { ...CARDINALS[1], x: rightX + tileW + gap, y: bodyY, width: rightW - tileW - gap, height: tileH },
-    { ...CARDINALS[2], x: rightX, y: bodyY + tileH + gap, width: tileW, height: bodyH - tileH - gap },
-    { ...CARDINALS[3], x: rightX + tileW + gap, y: bodyY + tileH + gap, width: rightW - tileW - gap, height: bodyH - tileH - gap },
+    { ...CARDINALS[0], x: cols[0].x, y: bodyY, width: cols[0].width, height: tileH },
+    { ...CARDINALS[1], x: cols[1].x, y: bodyY, width: cols[1].width, height: tileH },
+    { ...CARDINALS[2], x: cols[2].x, y: bodyY, width: cols[2].width, height: tileH },
+    { ...CARDINALS[3], x: cols[0].x, y: bodyY + tileH + gap, width: cols[0].width, height: bottomH },
+    { ...CARDINALS[4], x: cols[1].x, y: bodyY + tileH + gap, width: cols[1].width, height: bottomH },
+    { ...CARDINALS[5], x: cols[2].x, y: bodyY + tileH + gap, width: cols[2].width, height: bottomH },
   ];
   return { width, height, header: { x: 0, y: 0, width, height: headerH }, bev, tiles };
 }
@@ -140,6 +152,8 @@ export function submapSpec(input = {}, position, width = SUBMAP_DEFAULT_WIDTH, h
         east: cleanText(clearances.east, 20),
         south: cleanText(clearances.south, 20),
         west: cleanText(clearances.west, 20),
+        up: cleanText(clearances.up, 20),
+        down: cleanText(clearances.down, 20),
       },
     },
   };
@@ -148,13 +162,13 @@ export function submapSpec(input = {}, position, width = SUBMAP_DEFAULT_WIDTH, h
 function drawBadge(ctx, text, x, y, fg = '#ffffff', bg = 'rgba(7,16,24,0.84)', maxWidth = 300) {
   if (!text) return;
   ctx.save();
-  ctx.font = 'bold 13px "Segoe UI", "Microsoft YaHei", sans-serif';
+  ctx.font = 'bold 12px "Segoe UI", "Microsoft YaHei", sans-serif';
   ctx.textBaseline = 'top';
   let out = text;
   while (ctx.measureText(out).width + 10 > maxWidth && out.length > 2) out = out.slice(0, -2) + '…';
   const w = ctx.measureText(out).width + 10;
   ctx.fillStyle = bg;
-  ctx.fillRect(x, y, w, 20);
+  ctx.fillRect(x, y, w, 19);
   ctx.fillStyle = fg;
   ctx.fillText(out, x + 5, y + 3);
   ctx.restore();
@@ -369,15 +383,15 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     origin.update(...eye);
 
     for (const tile of layout.tiles) {
-      const cam = new PerspectiveCamera(spec.fov, tile.width / tile.height, 0.1, 160);
+      const tileFov = tile.vertical ? Math.min(105, Math.max(spec.fov, 95)) : spec.fov;
+      const cam = new PerspectiveCamera(tileFov, tile.width / tile.height, 0.1, 180);
       cam.userData = { ...(cam.userData ?? {}), offscreenTerrain: true };
       cam.position.set(origin.toSceneX(eye[0]), origin.toSceneY(eye[1]), origin.toSceneZ(eye[2]));
-      cam.up.set(0, 1, 0);
-      cam.lookAt(
-        origin.toSceneX(eye[0] + tile.dx * lookDist),
-        origin.toSceneY(eye[1] + lookDy),
-        origin.toSceneZ(eye[2] + tile.dz * lookDist),
-      );
+      cam.up.set(tile.up[0], tile.up[1], tile.up[2]);
+      const tx = tile.vertical ? eye[0] : eye[0] + tile.dx * lookDist;
+      const ty = tile.vertical ? eye[1] + tile.dy * lookDist : eye[1] + lookDy;
+      const tz = tile.vertical ? eye[2] : eye[2] + tile.dz * lookDist;
+      cam.lookAt(origin.toSceneX(tx), origin.toSceneY(ty), origin.toSceneZ(tz));
       cam.updateProjectionMatrix();
       cam.updateMatrixWorld(true);
       world.camera = cam;

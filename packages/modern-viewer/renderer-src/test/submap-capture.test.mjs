@@ -49,18 +49,18 @@ function fakeCanvas(width = 896, height = 504) {
   };
 }
 
-test('submap layout splits 896x504 into top header, square BEV left panel, and 2x2 N/E/S/W tiles', () => {
+test('submap layout splits 1008x504 into top header, BEV left panel, and 3x2 N/E/U/S/W/D tiles', () => {
   const layout = submapLayout(SUBMAP_DEFAULT_WIDTH, SUBMAP_DEFAULT_HEIGHT);
   assert.equal(layout.header.height, 34);
   assert.equal(layout.bev.x, 0);
   assert.equal(layout.bev.y, 34);
   assert.equal(layout.bev.height, 470);
-  assert.ok(layout.bev.width >= 450 && layout.bev.width <= 470);
-  assert.equal(layout.tiles.length, 4);
-  assert.deepEqual(layout.tiles.map((t) => t.id), ['north', 'east', 'south', 'west']);
+  assert.ok(layout.bev.width >= 420 && layout.bev.width <= 445);
+  assert.equal(layout.tiles.length, 6);
+  assert.deepEqual(layout.tiles.map((t) => t.id), ['north', 'east', 'up', 'south', 'west', 'down']);
   for (const tile of layout.tiles) {
     assert.ok(tile.x >= layout.bev.width);
-    assert.ok(tile.width >= 200 && tile.height >= 220);
+    assert.ok(tile.width >= 180 && tile.height >= 220);
   }
 });
 
@@ -141,18 +141,18 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
       food: 19,
       yaw: 0,
       goal: { at: [40, -60], label: '村庄' },
-      clearances: { north: '畅通 48m', east: '阻挡 4m' },
+      clearances: { north: '畅通 48m', east: '阻挡 4m', up: '露天', down: '草方1m' },
     },
   }, { position: { x: 0, y: 64, z: 0 }, dimension: 'minecraft:overworld', document: doc });
 
   assert.ok(out.png.startsWith('data:image/png;base64,'));
   assert.equal(out.metadata.schema, SUBMAP_SCHEMA);
-  assert.equal(out.metadata.width, 896);
+  assert.equal(out.metadata.width, 1008);
   assert.equal(out.metadata.height, 504);
   assert.equal(out.metadata.facingCardinal, 'north');
   assert.equal(out.metadata.cardinals.length, CARDINALS.length);
-  // 1 BEV + 4 cardinal views + 1 restore render = 6 renders
-  assert.equal(renderCalls, 6);
+  // 1 BEV + 6 cubemap views (N/E/U/S/W/D) + 1 restore render = 8 renders
+  assert.equal(renderCalls, 8);
   // Restored cleanly
   assert.equal(world.camera, originalCamera);
   assert.deepEqual(world.cameraWorldPos, { x: 10, y: 70, z: 20 });
@@ -161,6 +161,8 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
   // Header + cardinal HUD labels drawn on main canvas
   const texts = canvases[0].ops.filter((op) => op[0] === 'fillText').map((op) => op[1]);
   assert.ok(texts.some((t) => t.includes('局部静态地图 Submap') && t.includes('plains')));
-  assert.ok(texts.some((t) => t.includes('北 N (-Z)') && t.includes('▲面朝') && t.includes('畅通 48m')));
-  assert.ok(texts.some((t) => t.includes('东 E (+X)') && t.includes('阻挡 4m')));
+  assert.ok(texts.some((t) => t.includes('北(-Z)') && t.includes('▲面朝') && t.includes('畅通 48m')));
+  assert.ok(texts.some((t) => t.includes('东(+X)') && t.includes('阻挡 4m')));
+  assert.ok(texts.some((t) => t.includes('上(+Y)') && t.includes('露天')));
+  assert.ok(texts.some((t) => t.includes('下(-Y)') && t.includes('草方1m')));
 });
