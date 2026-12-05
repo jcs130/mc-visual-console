@@ -3,6 +3,30 @@ import {Vec3} from 'vec3';
 
 const air=new Set(['air','cave_air','void_air']);
 const transparent=name=>air.has(name)||name==='water'||name==='glass'||name==='glass_pane'||name.endsWith('_stained_glass')||name.endsWith('_stained_glass_pane');
+const PASSABLE_CLUTTER=new Set([
+  'short_grass','tall_grass','fern','large_fern','bush','firefly_bush','dead_bush',
+  'seagrass','tall_seagrass','kelp','kelp_plant','sugar_cane','vine','glow_lichen',
+  'hanging_roots','cave_vines','cave_vines_plant','twisting_vines','twisting_vines_plant',
+  'weeping_vines','weeping_vines_plant','sculk_vein','lily_pad','pink_petals',
+  'wildflowers','leaf_litter','moss_carpet','pale_moss_carpet','pale_hanging_moss',
+  'dandelion','poppy','blue_orchid','allium','azure_bluet','oxeye_daisy','cornflower',
+  'lily_of_the_valley','wither_rose','torchflower','pitcher_plant','sunflower','lilac',
+  'rose_bush','peony','closed_eyeblossom','open_eyeblossom','spore_blossom',
+  'red_mushroom','brown_mushroom','crimson_fungus','warped_fungus','crimson_roots',
+  'warped_roots','nether_sprouts','wheat','carrots','potatoes','beetroots',
+  'sweet_berry_bush','torch','wall_torch','soul_torch','soul_wall_torch',
+  'redstone_torch','redstone_wall_torch','rail','powered_rail','detector_rail',
+  'activator_rail','tripwire','tripwire_hook','lever','redstone_wire','snow',
+]);
+const PASSABLE_CLUTTER_RE=/(?:_tulip|_sapling|_carpet|_button|_pressure_plate|_sign|_banner|_coral|_coral_fan|_coral_wall_fan)$/i;
+export function sightPassableBlock(block){
+  if(!block)return false;
+  const name=String(block.name??'');
+  if(transparent(name))return true;
+  if(Array.isArray(block.shapes)&&block.shapes.length>0)return false;
+  if(block.boundingBox&&block.boundingBox!=='empty')return false;
+  return PASSABLE_CLUTTER.has(name)||PASSABLE_CLUTTER_RE.test(name);
+}
 const finite=p=>p&&[p.x,p.y,p.z].every(Number.isFinite);
 const posKey=(x,z)=>`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`;
 
@@ -81,8 +105,12 @@ export class SightGrid {
     const local=new Vec3((x%16+16)%16,Math.ceil(maxY)-1,(z%16+16)%16);
     for(;local.y>=Math.floor(minY);local.y--){
       const id=col.getBlockStateId(local);if(!id)continue;
-      const block=col.getBlock(local);if(air.has(block?.name))continue;
-      const top=local.y+(block?.shapes?.length?Math.max(...block.shapes.map(s=>s[4])):1);
+      const block=col.getBlock(local);if(!block||air.has(block.name))continue;
+      // Thin non-colliding ground/aquatic clutter (short_grass, flowers, seagrass, kelp, torches)
+      // should not inflate the measured ground/water surface by +1 block.
+      if(block.name!=='water'&&sightPassableBlock(block))continue;
+      const height=block.name==='water'?0.875:(block.shapes?.length?Math.max(...block.shapes.map(s=>s[4])):1);
+      const top=local.y+height;
       // A cut through solid geometry is not a measured exposed surface. Never
       // scan past that wall to reveal the room or floor underneath it.
       const surface=top<=maxY&&top>=minY?top:null;
@@ -117,7 +145,7 @@ export function clearSight(grid,from,to){
     for(let dy=-1;dy<=1;dy++){
       const p=[at[0],at[1]+dy,at[2]],key=p.join(',');if(tested.has(key))continue;tested.add(key);
       const block=grid.block(...p);if(!block)return false;
-      if(transparent(block.name))continue;
+      if(sightPassableBlock(block))continue;
       const shapes=block.shapes?.length?block.shapes:[[0,0,0,1,1,1]];
       if(shapes.some(shape=>intersects(a,d,shape,p)))return false;
     }

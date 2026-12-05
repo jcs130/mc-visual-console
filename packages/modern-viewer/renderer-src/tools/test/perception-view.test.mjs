@@ -132,3 +132,34 @@ test('attention modes rank urgent warnings and clear forecasts as soon as an ent
   assert.equal(next.forecast.x,3);assert.equal(next.forecast.probability,null);
   motion.sample([],1600);assert.equal(motion.sample([rows[1]],1700)[0].forecast,null);
 });
+
+test('non-colliding ground clutter is sight-passable and does not inflate top(), while leaves and solid snow stay opaque',()=>{
+  const shortGrass={name:'short_grass',shapes:[],boundingBox:'empty'};
+  const seagrass={name:'seagrass',shapes:[],boundingBox:'empty'};
+  const water={name:'water',shapes:[],boundingBox:'empty'};
+  const leaves={name:'oak_leaves',shapes:[[0,0,0,1,1,1]],boundingBox:'block'};
+  const thickSnow={name:'snow',shapes:[[0,0,0,1,0.5,1]],boundingBox:'block'};
+  const thinSnow={name:'snow',shapes:[],boundingBox:'empty'};
+  // Meadow with short_grass & thin snow does not block clearSight
+  const meadow={block:(x,y,z)=>y<64?stone:(y===64&&x===0&&z===-2?shortGrass:y===64&&x===0&&z===-3?thinSnow:air)};
+  assert.equal(clearSight(meadow,{x:.5,y:65.62,z:.5},{x:.5,y:64.05,z:-4.5}),true);
+  // Leaves and solid multi-layer snow stay opaque
+  const leafWall={block:(x,y,z)=>y<64?stone:(y===65&&x===0&&z===-2?leaves:air)};
+  assert.equal(clearSight(leafWall,{x:.5,y:65.62,z:.5},{x:.5,y:64.05,z:-4.5}),false);
+  const snowWall={block:(x,y,z)=>y<64?stone:(y===64&&x===0&&z===-2?thickSnow:air)};
+  assert.equal(clearSight(snowWall,{x:.5,y:64.3,z:.5},{x:.5,y:64.3,z:-4.5}),false);
+  // SightGrid.top skips short_grass/seagrass and returns water at y + 0.875
+  const grid=new SightGrid('1.21.1');
+  grid.columns.set('0,0',{
+    getBlockStateId:p=>(p.x===1&&p.z===1&&(p.y===63||p.y===64))||(p.x===2&&p.z===1&&(p.y===61||p.y===62))?1:0,
+    getBlock:p=>{
+      if(p.x===1&&p.z===1&&p.y===64)return shortGrass;
+      if(p.x===1&&p.z===1&&p.y===63)return stone;
+      if(p.x===2&&p.z===1&&p.y===62)return water;
+      if(p.x===2&&p.z===1&&p.y===61)return seagrass;
+      return air;
+    },
+  });
+  assert.equal(grid.top(1,1),64);
+  assert.equal(grid.top(2,1),62.875);
+});
