@@ -9,6 +9,7 @@ import { installOriginalWorldBanners } from './original-world-banners.js';
 import { missingLoadedChunkOrigins, pendingChunkOrigins, stuckLoadedChunkOrigins, unrenderedGuardChunkOrigins } from "./chunk-loading-guard.js";
 import { blockModelDiagnostics } from "./block-model-diagnostics.js";
 import { captureOverview } from "./overview-capture.js";
+import { captureSubmap } from "./submap-capture.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
 import { installCameraWater } from './camera-water.js';
@@ -1164,6 +1165,13 @@ async function initializeRenderer(version) {
       return captureOverview(globalThis.world, options, {
         position: latestPosition?.pos, dimension: npcWorldContext.dimension,
         width: window.innerWidth, height: window.innerHeight, document,
+      });
+    };
+    globalThis.__mcSubmapCapture = (options = {}) => {
+      if (!socket.connected || !rendererReady) throw new Error('submap connection unavailable');
+      return captureSubmap(globalThis.world, options, {
+        position: latestPosition?.pos, dimension: npcWorldContext.dimension,
+        grid: perceptionGrid, selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
       });
     };
     viewerEffectSystem = new ViewerEffectSystem({
