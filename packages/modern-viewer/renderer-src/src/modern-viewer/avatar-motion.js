@@ -136,8 +136,8 @@ export function normalizeMotionFrame(raw, previous, receivedAt = Date.now()) {
     riding: booleanValue(
       source.riding,
       entity.riding,
-      source.vehicle != null ? true : undefined,
-      entity.vehicle != null ? true : undefined,
+      source.vehicle !== undefined ? source.vehicle != null && source.vehicle !== false : undefined,
+      entity.vehicle !== undefined ? entity.vehicle != null && entity.vehicle !== false : undefined,
       prior?.riding,
       false,
     ),
@@ -704,10 +704,7 @@ function applyLocomotionPose(pose, state, weight, motion, time) {
     return;
   }
   if (state === "ride") {
-    addRotation(pose, "leftArm", -Math.PI / 5, 0, 0, weight);
-    addRotation(pose, "rightArm", -Math.PI / 5, 0, 0, weight);
-    addRotation(pose, "rightLeg", -1.4137167, -Math.PI / 10, -Math.PI / 40, weight);
-    addRotation(pose, "leftLeg", -1.4137167, Math.PI / 10, Math.PI / 40, weight);
+    for (const [joint,x,y,z] of SKIN_RIDE_ROTATIONS) addRotation(pose,joint,x,y,z,weight);
   }
 }
 
@@ -770,6 +767,14 @@ function addPosition(pose, name, x, y, z, weight) {
   target.y += y * weight;
   target.z += z * weight;
 }
+
+// The streamed skin and local PNG override use the same skinview joint basis.
+export const SKIN_RIDE_ROTATIONS = [
+  ["leftArm", -Math.PI / 5, 0, 0],
+  ["rightArm", -Math.PI / 5, 0, 0],
+  ["rightLeg", -1.4137167, -Math.PI / 10, -Math.PI / 40],
+  ["leftLeg", -1.4137167, Math.PI / 10, Math.PI / 40],
+];
 
 function addRotation(pose, name, x, y, z, weight) {
   const target = pose[name]?.rotation;
@@ -907,7 +912,8 @@ function motionSampleIdentity(raw, frame) {
   const source = record(raw);
   const entity = record(source.entity);
   const explicitSeq = finiteInteger(source.seq) ?? finiteInteger(entity.seq);
-  if (explicitSeq !== null) return `seq:${explicitSeq}`;
+  // Passenger updates can arrive separately from movement snapshots.
+  if (explicitSeq !== null) return `seq:${explicitSeq}:ride:${frame.riding}`;
 
   // When the producer has no sequence number, captured time plus every field
   // that can affect pose or locomotion forms a stable retransmission key. Do

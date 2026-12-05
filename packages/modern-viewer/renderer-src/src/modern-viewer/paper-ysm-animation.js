@@ -100,6 +100,24 @@ function selectArmClip(definition, kind, hand, item, categoryOverride) {
   // Exact ID takes priority over built-in item categories, then generic hold.
   return [prefix+'$'+id,prefix+':'+category,prefix].find(name=>Object.hasOwn(names,name));
 }
+const seatJoints = ['LeftLeg','RightLeg','LeftLowerLeg','RightLowerLeg','LeftFoot','RightFoot'];
+
+function passengerClip(main, vehicleType) {
+  const boat=/(?:^|:|_)(?:boat|raft)$/.test(vehicleType??'');
+  const choices=boat?['boat','ride_boat','ride','riding']:['ride','riding'];
+  return choices.find(name=>main.animations?.[name]);
+}
+
+// YSM uses Y down, facing -Z. Keep the model pivot and hand layers intact.
+function seatMissingLegs(model, authored) {
+  for(const [side,sign] of [['Left',-1],['Right',1]]) {
+    const name=side+'Leg', bone=model.bones.get(name), initial=model.initial.get(name);
+    if(!bone || !initial || authored?.[name]?.rotation)continue;
+    const r=initial.rotation;
+    bone.rotation.set(r.x-1.4137167,r.y+sign*Math.PI/10,r.z-sign*Math.PI/40,'ZYX');
+  }
+}
+
 export class PaperYsmAnimation {
   constructor(model,main,{arm=null,extra=null,controllers=[],selectBase=null,lookBone='Head',adaptMainPose=null}={}) {
     this.model=model;this.main=main;this.arm=arm;this.extra=extra;this.controllers=controllers;
@@ -121,6 +139,9 @@ export class PaperYsmAnimation {
         (speed>.2?'swim':this.main.animations?.swim_stand?'swim_stand':'swim'):
         m.onGround===false?'jump':m.crouching===true?(this.moving?'sneak':'sneaking'):this.moving?(m.sprinting===true?'run':'walk'):'idle';
     if(this.selectBase)base=this.selectBase(m,base);
+    const seated=!restricted && m.riding===true;
+    const seatClip=seated?passengerClip(this.main,m.vehicleType):undefined;
+    if(seated)base=seatClip??'ride';
     if(inhibited){base=downed&&this.main.animations?.downed?'downed':'idle';this.waterTransition=null;this.layers.clear();}
     // appearanceMotion stores Java pitch degrees (positive down). YSM's
     // head_pitch query is positive up, as is legacy Mineflayer pitch in radians.
@@ -129,6 +150,8 @@ export class PaperYsmAnimation {
     const queries={'query.life_time':(now-this.start)/1000,'query.ground_speed':speed,'query.is_jumping':Number(m.onGround===false),
       'ysm.head_yaw':m.headYawDegrees??0,'ysm.head_pitch':headPitch,'ysm.is_close_eyes':0};
     if(typeof m.onGround==='boolean')queries['query.is_on_ground']=Number(m.onGround);
+    queries['query.is_riding']=Number(seated);
+    if(seated){queries['query.ground_speed']=0;queries['query.is_jumping']=0;}
     const equipment=m.equipment??state.equipment??[];
     queries['ysm.has_mainhand']=Number(!!equipment[0]);queries['ysm.has_offhand']=Number(!!equipment[1]);
     for(const [field,query]of [['health','query.health'],['maxHealth','query.max_health'],['verticalSpeed','query.vertical_speed']])if(Number.isFinite(m[field]))queries[query]=m[field];
@@ -153,7 +176,11 @@ export class PaperYsmAnimation {
       }catch(error){this.errors.push(error.message);return false;}
     };
     for(let n=0;n<8;n++)if(this.main.animations?.['pre_parallel'+n])layer('pre'+n,this.main,'pre_parallel'+n,{loop:true});
-    layer('main',this.main,base,{loop:base!=='death'});
+    if(seated) {
+      const applied=seatClip && layer('main',this.main,seatClip,{loop:true});
+      if(!applied && this.main.animations?.idle)layer('main',this.main,'idle',{loop:true});
+      seatMissingLegs(this.model,applied?this.main.animations[seatClip].bones:null);
+    } else layer('main',this.main,base,{loop:base!=='death'});
     this.blendLocomotion(base,now,previous,restricted || this.wasSleeping===true);
     this.wasSleeping=sleeping;
     if(!restricted)for(const [index,hand]of ['mainhand','offhand'].entries()) {
@@ -188,6 +215,12 @@ export class PaperYsmAnimation {
     // authored whole-body banking (e.g. Cormy's run Root.rotation.z).
     const head=this.model.bones.get(this.lookBone);if(head && !restricted){head.rotation.x-=queries['ysm.head_pitch']*Math.PI/180;head.rotation.y-=queries['ysm.head_yaw']*Math.PI/180;}
     for(const key of this.layers.keys())if(!keep.has(key))this.layers.delete(key);
+    // Only keep lower-body locomotion locked. Live expression, look and hand
+    // overlays can still animate while boat motion would otherwise drive gait.
+    if(seated)for(const name of seatJoints) {
+      const saved=this.waterTransition.lastPose.get(name),bone=this.model.bones.get(name);
+      if(saved&&bone){bone.position.copy(saved.position);bone.quaternion.copy(saved.quaternion);bone.scale.copy(saved.scale);}
+    }
     if(this.controllers.length)this.errors.push('YSM_CUSTOM_CONTROLLERS_UNSUPPORTED');
     const shieldPose=shieldFallback?applyPaperShieldPose(this.model,shieldFallback.hand,shieldFallback.mainArm,shieldFallback.pitch):null;
     return {base:downed?'downed':base,canAct:!inhibited,shieldPose,waterSource:m.waterSource??(pose==='swimming'?'entity_pose':null),inWater:m.inWater??null,clips:[...this.selected],errors:[...new Set(this.errors)],ignoredBones:[...ignoredBones],completeEntityParityVerified:false};
