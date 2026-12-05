@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import {PlayerObject} from 'skinview3d';
 import {PoseDrivenPlayerAnimation} from '../../src/modern-viewer/avatar-motion.js';
 import {PaperYsmAnimation} from '../../src/modern-viewer/paper-ysm-animation.js';
-import {PaperYsmPlayers} from '../../src/modern-viewer/paper-ysm.js';
+import {createPaperYsmActor,PaperYsmPlayers} from '../../src/modern-viewer/paper-ysm.js';
 import {createPaperSkinActor} from '../../src/modern-viewer/paper-skin.js';
 
 test('uploaded Slim PNG rides instead of running in a moving boat and resets on dismount',async()=>{
@@ -47,6 +47,33 @@ function rig(extra={}) {
   }});
   return {animation,bones};
 }
+
+test('a scaled YSM boat clip lowering the pelvis stays at vanilla seat height and clears on exit',async()=>{
+  const file=value=>({base64:Buffer.from(JSON.stringify(value)).toString('base64')});
+  const actor=await createPaperYsmActor({model:'geo',animation:'anim',textures:{main:'png'},files:{
+    'ysm.json':file({spec:2,properties:{free:true,width_scale:.8,height_scale:.8}}),
+    geo:file({format_version:'1.12.0','minecraft:geometry':[{description:{texture_width:16,texture_height:16},bones:[
+      {name:'Root',pivot:[0,0,0]}, {name:'LeftLeg',parent:'Root',pivot:[2,12,0]},
+      {name:'RightLeg',parent:'Root',pivot:[-2,12,0]},
+    ]}]}),
+    anim:file({format_version:'1.8.0',animations:{idle:{bones:{}},boat:{bones:{Root:{position:[0,-6,0]}}}}}),
+    png:{base64:''},
+  }},'main',{loadTexture:async()=>new THREE.Texture({width:16,height:16})});
+  const entity=new THREE.Group();
+  entity.position.set(18,-22,37);entity.scale.setScalar(1.2);entity.rotation.y=.7;entity.add(actor.root);
+  try {
+    const motion={riding:true,vehicleType:'minecraft:oak_boat'};
+    for(const now of [0,100,500]){
+      actor.animate({motion},now);
+      const hip=actor.model.bones.get('LeftLeg').getWorldPosition(new THREE.Vector3());
+      assert.ok(Math.abs(entity.worldToLocal(hip).y-.75)<1e-6);
+      assert.ok(actor.animationState.presentation.seat.lift>.3);
+    }
+    actor.animate({motion:{...motion,riding:false}},600);
+    assert.equal(actor.root.position.y,0);
+    assert.equal(actor.animationState.presentation.seat,undefined);
+  }finally{actor.dispose();}
+});
 
 test('Paper YSM mount survives motion expiry and dismount wins over stale passenger data',()=>{
   const players=new PaperYsmPlayers(),uuid='one';

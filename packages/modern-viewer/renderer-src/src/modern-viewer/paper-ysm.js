@@ -9,6 +9,20 @@ import {createPaperSkinActor} from './paper-skin.js';
 import {matchesPaperYsmProfile} from './ysm-profile.js';
 export {applyPaperYsmAnimation} from './paper-ysm-animation.js';
 
+// The vehicle renderer places the *entity* as if its hip were 12 skin pixels
+// above its feet. Authored rigs can both scale the body and lower their pelvis
+// inside a boat clip. Align the animated hips in entity space once per pose.
+export function alignBoatHips(model,root) {
+  const left=model.bones.get('LeftLeg'),right=model.bones.get('RightLeg');
+  if(!left||!right)return null;
+  const mid=left.getWorldPosition(root.position.clone()).lerp(right.getWorldPosition(root.position.clone()),.5);
+  root.parent?.worldToLocal(mid);
+  if(!Number.isFinite(mid.y))return null;
+  const lift=12/16-mid.y;
+  root.position.y+=lift;
+  return {source:'animated_hips',lift};
+}
+
 /** Describe the received state; missing assignment is not a failed asset download. */
 export function paperYsmAvailabilityText(row) {
   if(row?.available===false){
@@ -119,6 +133,10 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
           }
         }
         this.animationState.presentation={};
+        if(state.motion?.riding===true && /(?:^|:|_)(?:boat|raft)$/.test(state.motion.vehicleType??'')
+          && this.animationState.canAct && !sleeping && this.animationState.base!=='death'){
+          this.animationState.presentation.seat=alignBoatHips(model,root);
+        }
         if(supportedRescue)this.animationState.presentation.rescue=applyRescuePose(model,root);
         else if(downed)this.animationState.presentation.rescue=animation.animations?.downed?
           {available:true,source:'original-clip',id:'downed'}:{available:false,reason:'articulated_humanoid_rig_unavailable',fallback:'legacy_downed_rotation'};
