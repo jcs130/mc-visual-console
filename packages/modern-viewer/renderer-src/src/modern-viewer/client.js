@@ -591,6 +591,7 @@ let selfAvatarCameraVisibility = null;
 let rendererReady = false;
 let worldPositionReady = false;
 let perceptionGrid = null;
+const submapBevMemory = { dimension: null, cells: new Map() };
 let initializing = false;
 let selectedPlayerSkin = resolvePlayerSkin(DEFAULT_PLAYER_SKIN_ID);
 let playerSkinStatus = "waiting-for-renderer";
@@ -859,6 +860,8 @@ const stopConnectionStatus = installViewerConnectionStatus(socket, {
 window.addEventListener("beforeunload", stopConnectionStatus, { once: true });
 socket.on("viewerReset", () => {
   perceptionGrid?.clear();
+  submapBevMemory.dimension = null;
+  submapBevMemory.cells.clear();
   columnLoadedAt.clear();
   lastWorkerSectionKey = "";
   resetObsHands();
@@ -1172,7 +1175,7 @@ async function initializeRenderer(version) {
       if (!socket.connected || !rendererReady) throw new Error('submap connection unavailable');
       return captureSubmap(globalThis.world, options, {
         position: latestPosition?.pos, dimension: npcWorldContext.dimension,
-        grid: perceptionGrid, selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
+        grid: perceptionGrid, memory: submapBevMemory, selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
       });
     };
     viewerEffectSystem = new ViewerEffectSystem({
@@ -1252,11 +1255,28 @@ function flushPendingWorld() {
   applyPosition(true);
   worldPositionReady = true;
   syncSpecialBlockMaterials(globalThis.world, pendingBlockEntities);
-  for (const event of pendingChunks.values()) worldView.emit(event.type === "load" ? "loadChunk" : "unloadChunk", event.data);
+  for (const event of pendingChunks.values()) {
+    if (event.type === "load") {
+      const key = `${event.data.x},${event.data.z}`;
+      if (perceptionGrid && !perceptionGrid.columns.has(key) && !perceptionGrid.rawColumns.has(key)) {
+        perceptionGrid.ingest(event.data);
+      }
+      if (dungeonRoomCoverCache && !dungeonRoomCoverCache.columns.has(key)) {
+        dungeonRoomCoverCache.ingestColumn(event.data.x, event.data.z, event.data.chunk);
+      }
+      worldView.emit("loadChunk", event.data);
+    } else {
+      perceptionGrid?.remove(event.data.x, event.data.z);
+      dungeonRoomCoverCache?.removeColumn(event.data.x, event.data.z);
+      worldView.emit("unloadChunk", event.data);
+    }
+  }
   pendingChunks.clear();
   refreshChunkLoadingGuards();
   if (pendingBlockEntities) worldView.emit("blockEntities", pendingBlockEntities);
   for (const update of pendingBlockUpdates.splice(0)) {
+    perceptionGrid?.update(update.pos, update.stateId);
+    dungeonRoomCoverCache?.setBlockStateId(Math.floor(update.pos.x), Math.floor(update.pos.y), Math.floor(update.pos.z), update.stateId);
     clearRemovedSpecialBlockMaterial(globalThis.world, update.pos, globalThis.mcData?.blocksByStateId?.[update.stateId]?.name);
     worldView.emit("blockUpdate", update);
   }

@@ -2,12 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   CARDINALS,
+  SUBMAP_DEFAULT_FOV,
   SUBMAP_DEFAULT_HEIGHT,
   SUBMAP_DEFAULT_SPAN,
   SUBMAP_DEFAULT_WIDTH,
   SUBMAP_SCHEMA,
   captureSubmap,
   drawSeenSurface,
+  drawVisibleFrontiers,
   dominantCardinalFromYaw,
   facingVectorFromYaw,
   submapLayout,
@@ -230,4 +232,113 @@ test('a failed perspective draw restores the camera, entity visibility and rende
   assert.equal(world.onRender,onRender);
   assert.equal(world.entities.render,render);
   assert.equal(world.renderer.render,render);
+});
+
+test('BEV renders waterline swimming surfaces, under-canopy floors, and visible obstacle frontiers without x-raying behind walls', () => {
+  const water = { name: 'water', shapes: [], boundingBox: 'empty' };
+  const sand = { name: 'sand', shapes: [[0,0,0,1,1,1]], boundingBox: 'block' };
+  const leaves = { name: 'oak_leaves', shapes: [[0,0,0,1,1,1]], boundingBox: 'block' };
+  const grass = { name: 'grass_block', shapes: [[0,0,0,1,1,1]], boundingBox: 'block' };
+
+  // 1) Swimmer bobbing at waterline (eye.y = 62.2 inside water, air above at y=63) still sees surrounding ocean surface
+  const swimPos = { x: 0.5, y: 61.8, z: 0.5 };
+  const swimEye = { x: 0.5, y: 62.2, z: 0.5 };
+  const swimSpec = submapSpec({ span: 32 }, swimPos).bevSpec;
+  const oceanGrid = {
+    block: (_x, y) => (y === 62 ? water : y < 62 ? sand : airGrid.block()),
+    top: () => 62.875,
+  };
+  const swimSeen = drawSeenSurface(fakeCanvas().getContext('2d'), {}, swimSpec, oceanGrid, swimEye);
+  assert.ok(swimSeen > 50, `expected waterline swimmer to see water surface, got ${swimSeen}`);
+
+  // 2) Under a forest canopy (top = 70 > eye.y), eye-visible floor cells render honestly while walled-off room stays hidden
+  const forestPos = { x: 0.5, y: 64, z: 0.5 };
+  const forestEye = { x: 0.5, y: 65.62, z: 0.5 };
+  const forestSpec = submapSpec({ span: 32 }, forestPos).bevSpec;
+  const forestGrid = {
+    block: (x, y) => {
+      if (y === 69) return leaves;
+      if (x === 3 && y >= 64 && y <= 68) return solid; // stone wall at x=3
+      if (y === 63) return grass;
+      return airGrid.block();
+    },
+    top: () => 70, // canopy above everything
+  };
+  const details = { preserveBackground: false, seenSet: new Set(), underCoverCount: 0 };
+  const topCount = drawSeenSurface(fakeCanvas().getContext('2d'), {}, forestSpec, forestGrid, forestEye, details);
+  assert.equal(topCount, 0);
+  assert.ok(details.underCoverCount > 0, 'under-canopy visible floor should be drawn');
+  assert.ok(details.seenSet.has('1,0'), 'visible floor in front of wall is drawn');
+  assert.ok(!details.seenSet.has('5,0'), 'hidden floor behind stone wall stays dark');
+
+  // 3) Visible vertical frontier (wall at x=3) renders its front face while cells behind it (x=4) stay hidden
+  const frontierCount = drawVisibleFrontiers(fakeCanvas().getContext('2d'), forestSpec, forestGrid, forestEye, details.seenSet);
+  assert.ok(frontierCount > 0, 'visible wall/shoreline frontier should render');
+  const wallOnlyGrid = {
+    block: (x, y, z) => (z === 0 && (x === 3 || x === 4) && y >= 64 && y <= 66 ? solid : airGrid.block()),
+    top: (x, z) => (z === 0 && (x === 3 || x === 4) ? 67 : null),
+  };
+  assert.equal(drawVisibleFrontiers(fakeCanvas().getContext('2d'), forestSpec, wallOnlyGrid, forestEye, new Set()), 1);
+});
+
+test('wider default FOV and rich structured overlays (timeLight, gear, trail, entities, sectors, memory) render cleanly', () => {
+  const spec = submapSpec({
+    hud: {
+      biome: 'stony_shore',
+      medium: '陆地',
+      health: 19,
+      food: 18,
+      yaw: -Math.PI / 4,
+      timeLight: '白天·晴',
+      gear: '船×1 铁镐 食12 空18格',
+      trail: [[-6, 4], [-3, 2], [-1, 1]],
+      entities: [
+        { at: [6, 64, -4], kind: 'boat', label: '船', dist: 7 },
+        { at: [-8, 64, -6], kind: 'hostile', label: '僵尸', dist: 10 },
+      ],
+      clearances: { north: '开阔48m+', east: '岸6m', up: '露天', down: '石1m' },
+      sectors: { north: '平地 | ▲船7m', east: '上坡+3m' },
+    },
+  }, { x: 0.5, y: 64, z: 0.5 });
+
+  assert.equal(spec.fov, SUBMAP_DEFAULT_FOV);
+  assert.ok(spec.fov >= 105);
+  assert.equal(spec.hud.timeLight, '白天·晴');
+  assert.equal(spec.hud.gear, '船×1 铁镐 食12 空18格');
+  assert.equal(spec.hud.trail.length, 3);
+  assert.equal(spec.hud.entities.length, 2);
+  assert.equal(spec.hud.sectors.north, '平地 | ▲船7m');
+
+  const canvases = [];
+  const doc = { createElement() { const c = fakeCanvas(1152, 576); canvases.push(c); return c; } };
+  const world = {
+    entities: { entities: {} },
+    camera: {},
+    cameraWorldPos: { x: 0, y: 64, z: 0 },
+    worldSizeParams: { minY: -64, worldHeight: 384 },
+    finishedChunks: { '0,0': true, '-16,0': true, '0,-16': true, '-16,-16': true },
+    scene: { fog: null },
+    reactiveDebugParams: { smartCull: true },
+    sceneOrigin: { x: 0, y: 0, z: 0, update() {}, toSceneX: (v) => v, toSceneY: (v) => v, toSceneZ: (v) => v },
+    renderer: { domElement: { width: 1152, height: 576 }, render() {} },
+    render() {},
+    onRender: [],
+  };
+  const memory = { dimension: null, cells: new Map() };
+  const out = captureSubmap(world, {
+    width: 1152,
+    height: 576,
+    hud: spec.hud,
+  }, { position: { x: 0.5, y: 64, z: 0.5 }, dimension: 'minecraft:overworld', grid: airGrid, memory, document: doc });
+
+  assert.equal(out.metadata.width, 1152);
+  assert.equal(out.metadata.height, 576);
+  assert.ok(out.metadata.effectiveHorizontalFov >= 104);
+  const mainTexts = canvases[0].ops.filter((op) => op[0] === 'fillText').map((op) => op[1]);
+  const bevTexts = canvases[1].ops.filter((op) => op[0] === 'fillText').map((op) => op[1]);
+  assert.ok(mainTexts.some((t) => t.includes('白天·晴') && t.includes('船×1 铁镐')));
+  assert.ok(mainTexts.some((t) => t.includes('平地 | ▲船7m')));
+  assert.ok(bevTexts.some((t) => t.includes('▲船7m')));
+  assert.ok(bevTexts.some((t) => t.includes('◆僵尸10m')));
+  assert.ok(bevTexts.some((t) => t.includes('圈8/16/32m')));
 });
