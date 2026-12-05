@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildBiomeMesherWorker } from './build-minecraft-viewer-biome-worker.mjs'
 import { patchAvatarMotion, patchRendererAvatar } from './minecraft-viewer-avatar-patch.mjs'
+import { patchBoatSeats } from './boat-seats.mjs'
 import { patchRendererEntityVisibility, patchRendererEntityDamage } from './minecraft-viewer-entity-visibility.mjs'
 import { patchRoomOcclusion } from './minecraft-viewer-room-occlusion.mjs'
 import { patchRendererPlayerSkin } from './minecraft-viewer-player-skin.mjs'
@@ -347,7 +348,7 @@ const buildResult = await build({
           .replace(itemFallbackAnchor, 'let l=a=>a?.top??a;')
           .replace(itemUnknownAnchor,
             'return o??(o=l(e.currentResources.itemsRenderer.getItemTexture("unknown"))),o??={type:"gui",slice:[0,0,16,16]},"type"in o?' ))));
-        return { contents: patchOriginalWorldBanners(patchObsRendererAlpha(patchRendererPlayerSkin(patchRendererEntityDamage(patchRendererEntityVisibility(patchRendererMovement(corrected))))),version), loader: 'js', resolveDir: path.dirname(file) }
+        return { contents: patchOriginalWorldBanners(patchObsRendererAlpha(patchRendererPlayerSkin(patchRendererEntityDamage(patchRendererEntityVisibility(patchRendererMovement(patchBoatSeats(corrected)))))),version), loader: 'js', resolveDir: path.dirname(file) }
       })
       context.onLoad({ filter: /[\\/]modern-viewer[\\/]painting-variants\.js$/ }, () => ({ contents: changedPaintings, loader: 'js', resolveDir: path.dirname(paintingFile) }))
       context.onLoad({ filter: /[\\/]modern-viewer[\\/]player-skins\.js$/ }, () => ({

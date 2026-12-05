@@ -78,6 +78,7 @@ import {
   NpcPortraitRenderer,
   resolveNpcPortraitSpec,
 } from "./npc-portraits.js";
+import { withBoatRenderHints } from "./boat-render-hints.js";
 import { normalizeMotionFrame } from "./avatar-motion.js";
 import { rendererEntityEquipment, installRendererEquipmentHandedness } from "./renderer-equipment.js";
 import { CUTAWAY_MATERIAL_VERSION, hasRoomCeiling, hasDeepRoof, roomCutoffWorldY, roomOcclusionMode, createCutawayUniforms, patchCutawayMaterial, advanceReveal, roomRevealRadius, setRoomFloorMask } from "./room-visibility.js";
@@ -903,7 +904,7 @@ socket.on("avatarState", (state) => {
   heldItemUseClock.update(isObsOverlay ? currentObsHandState() : pendingAvatarState, obsAvatarAt);
   const previousMotion = normalizedAvatarMotion;
   normalizedAvatarMotion = normalizeMotionFrame(pendingAvatarState, previousMotion, Date.now());
-  if (!normalizedAvatarMotion.teleported) accumulatedWalkDistance += normalizedAvatarMotion.horizontalDistance;
+  if (!normalizedAvatarMotion.teleported && !normalizedAvatarMotion.riding && !previousMotion?.riding) accumulatedWalkDistance += normalizedAvatarMotion.horizontalDistance;
   if (entity?.id !== undefined) entityMotionFrames.set(String(entity.id), normalizedAvatarMotion);
   if (entity) {
     // The 10 Hz avatar stream refreshes movement state. Treat already-known
@@ -2999,7 +3000,7 @@ function applyAvatarState() {
     }
   }
   const motion = normalizedAvatarMotion ?? normalizeMotionFrame(state, null, Date.now());
-  const movementState = normalizeMovementState(state.movementState);
+  const movementState = motion.riding ? "NOT_MOVING" : normalizeMovementState(state.movementState);
   reactive.movementState = movementState;
   reactive.onGround = state.onGround !== false;
   reactive.sneaking = state.sneaking === true || movementState === "SNEAKING";
@@ -3138,11 +3139,11 @@ function normalizeMovementState(value) {
 }
 
 function avatarMovementAnimation(state, movementState) {
+  if (state.entity?.riding === true || state.riding === true) return "riding";
   const streamed = String(state.movementState || "").toLowerCase();
   if (["walking", "running", "idle", "crouch", "crouchwalking", "riding"].includes(streamed)) {
     return streamed === "crouchwalking" ? "crouchWalking" : streamed;
   }
-  if (state.riding === true) return "riding";
   if (movementState === "SPRINTING") return "running";
   if (movementState === "SNEAKING") return state.moving === true ? "crouchWalking" : "crouch";
   if (movementState === "WALKING") return "walking";
@@ -3176,7 +3177,7 @@ function avatarMotionFrameIdentity(frame) {
     && frame.capturedAt !== null
     && Number.isFinite(Number(frame.capturedAt));
   if (!hasSequence && !hasCapturedAt) return null;
-  return `${hasSequence ? Number(frame.seq) : ""}:${hasCapturedAt ? Number(frame.capturedAt) : ""}`;
+  return `${hasSequence ? Number(frame.seq) : ""}:${hasCapturedAt ? Number(frame.capturedAt) : ""}:${frame.riding === true}:${frame.vehicleType ?? ""}`;
 }
 
 function deliverAvatarRigFrame(rig, motionFrame) {
@@ -3461,7 +3462,7 @@ function normalizeEntity(entity) {
   normalized.name = canonicalEntityName(entity.name) || "unknown";
   normalized.width = finiteOr(entity.width, 0.6);
   normalized.height = finiteOr(entity.height, 1.8);
-  return normalized;
+  return withBoatRenderHints(normalized);
 }
 
 function isRenderableEntity(entity) {
