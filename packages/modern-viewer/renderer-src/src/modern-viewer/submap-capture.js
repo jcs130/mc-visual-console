@@ -1,4 +1,5 @@
 import { PerspectiveCamera } from 'three';
+import { clearSight } from './perception-view.js';
 import {
   annotateOverview,
   overviewCamera,
@@ -86,11 +87,11 @@ export function submapSpec(input = {}, position, width = SUBMAP_DEFAULT_WIDTH, h
   }
   const span = input.span === undefined ? SUBMAP_DEFAULT_SPAN : input.span;
   if (!finite(span) || span < 16 || span > 256) throw new Error('submap span must be 16..256 blocks');
-  const fov = input.fov === undefined ? 88 : input.fov;
+  const fov = input.fov === undefined ? 90 : input.fov;
   if (!finite(fov) || fov < 55 || fov > 115) throw new Error('submap fov must be 55..115 degrees');
   const eyeHeight = input.eyeHeight === undefined ? 1.62 : input.eyeHeight;
-  if (!finite(eyeHeight) || eyeHeight < 0.2 || eyeHeight > 6) throw new Error('submap eyeHeight must be 0.2..6');
-  const pitchDeg = input.pitchDeg === undefined ? -8 : input.pitchDeg;
+  if (!finite(eyeHeight) || eyeHeight < 0.2 || eyeHeight > 1.62) throw new Error('submap eyeHeight must be 0.2..1.62');
+  const pitchDeg = input.pitchDeg === undefined ? 0 : input.pitchDeg;
   if (!finite(pitchDeg) || pitchDeg < -45 || pitchDeg > 30) throw new Error('submap pitchDeg must be -45..30');
 
   const layout = submapLayout(w, h);
@@ -250,7 +251,7 @@ function drawSubmapHeader(ctx, layout, position, dimension, spec) {
     ?? (String(dimension ?? '').replace(/^minecraft:/, '') || '当前世界');
   const posStr = `(${Math.round(position.x)}, ${Math.round(position.y)}, ${Math.round(position.z)})`;
   const bits = [
-    `局部静态地图 Submap`,
+    `局部静态地图 Submap · 暗区未观测`,
     `${dim}${spec.hud.biome ? '/' + spec.hud.biome : ''}`,
     `XYZ ${posStr}`,
   ];
@@ -271,19 +272,54 @@ function drawSubmapHeader(ctx, layout, position, dimension, spec) {
   ctx.restore();
 }
 
+// Only copy whole pixels within visible top cells from the private overhead render.
+export function drawSeenSurface(ctx, source, spec, grid, eye) {
+  const { minX, maxX, minZ, maxZ } = spec.bounds;
+  const scale = spec.width / spec.span;
+  let count = 0;
+  ctx.fillStyle = '#101923';
+  ctx.fillRect(0, 0, spec.width, spec.height);
+  ctx.save();
+  ctx.beginPath();
+  for (let x = Math.floor(Math.max(minX, eye.x - 32)); x < Math.min(maxX, eye.x + 32); x++) {
+    for (let z = Math.floor(Math.max(minZ, eye.z - 32)); z < Math.min(maxZ, eye.z + 32); z++) {
+      if (Math.hypot(x + .5 - eye.x, z + .5 - eye.z) > 32) continue;
+      const y = grid.top(x, z);
+      if (!finite(y) || y >= eye.y) continue;
+      if (![[.15,.15],[.85,.15],[.15,.85],[.85,.85],[.5,.5]].every(([dx,dz]) =>
+        clearSight(grid, eye, { x: x + dx, y: y + .02, z: z + dz }))) continue;
+      const left = Math.ceil((x - minX) * scale);
+      const top = Math.ceil((z - minZ) * scale);
+      const right = Math.floor((x + 1 - minX) * scale);
+      const bottom = Math.floor((z + 1 - minZ) * scale);
+      if (right <= left || bottom <= top) continue;
+      ctx.rect(left, top, right - left, bottom - top);
+      count++;
+    }
+  }
+  if (count) {
+    ctx.clip();
+    ctx.drawImage(source, 0, 0, spec.width, spec.height);
+  }
+  ctx.restore();
+  return count;
+}
+
 /**
  * Render ONE composite robotics-style static local submap keyframe:
  * - Top bar: ground-truth ego state (XYZ, biome, medium, HP/food, active goal)
  * - Left panel: North-up BEV orthographic terrain map with integer X/Z grid, SELF + facing arrow, GOAL dashed vector
- * - Right 2x2 panel: fixed cardinal N/E/S/W eye-level perspective elevations with ray clearance badges
+ * - Right 3x2 panel: fixed cardinal N/E/U/S/W/D eye-level perspective elevations with ray clearance badges
  *
  * Strictly read-only: restores world camera, origin, fog, culling, and entities in finally.
  */
-export function captureSubmap(world, input, { position, dimension, width = SUBMAP_DEFAULT_WIDTH, height = SUBMAP_DEFAULT_HEIGHT, document }) {
+export function captureSubmap(world, input, { position, dimension, grid, selfId, width = SUBMAP_DEFAULT_WIDTH, height = SUBMAP_DEFAULT_HEIGHT, document }) {
   if (!world?.renderer || !world.sceneOrigin || !world.cameraWorldPos || !world.render || !position) {
     throw new Error('submap renderer unavailable');
   }
   const spec = submapSpec(input, position, width, height);
+  const eyePoint = { x: position.x, y: position.y + spec.eyeHeight, z: position.z };
+  if (!clearSight(grid, eyePoint, eyePoint)) throw new Error('submap eye blocked or unloaded');
   const { layout, bevSpec } = spec;
   const coverage = overviewCoverage(bevSpec.bounds, world.finishedChunks);
   if (!coverage.meshed) throw new Error('submap has no meshed terrain in requested bounds');
@@ -301,29 +337,10 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     entityRender: world.entities?.render,
     onRender: world.onRender,
   };
-  const selfEntity = world.entities?.playerEntity;
-  const nearSelf = (obj) => {
-    if (!obj) return false;
-    if (obj === selfEntity) return true;
-    const wp = world.sceneOrigin?.getWorldPosition?.(obj);
-    if (!wp) return false;
-    return Math.hypot(wp.x - position.x, wp.z - position.z) < 1.5 && Math.abs(wp.y - position.y) < 2.5;
-  };
-  const allEntities = [...new Set([...Object.values(world.entities?.entities ?? {}), selfEntity].filter(Boolean))];
-  const detachedSelf = allEntities
-    .filter((obj) => obj?.parent && nearSelf(obj))
-    .map((obj) => ({ obj, parent: obj.parent, index: obj.parent.children.indexOf(obj) }));
-  const detachedOthers = allEntities
-    .filter((obj) => obj?.parent && !nearSelf(obj))
-    .map((obj) => ({ obj, parent: obj.parent, index: obj.parent.children.indexOf(obj) }));
-  const reattach = (list) => {
-    for (const { obj, parent, index } of list) {
-      if (obj.parent === parent) continue;
-      parent.add(obj);
-      parent.children.splice(parent.children.indexOf(obj), 1);
-      parent.children.splice(index, 0, obj);
-    }
-  };
+  // Preserve sibling order and visibility. Proximity cannot identify the player.
+  const objects = world.entities?.entities ?? {};
+  const own = new Set([world.entities?.playerEntity, selfId == null ? null : objects[String(selfId)]].filter(Boolean));
+  const visibility = new Map([...Object.values(objects), ...own].filter(Boolean).map(obj => [obj, obj.visible]));
 
   const canvas = document.createElement('canvas');
   canvas.width = spec.width;
@@ -336,8 +353,7 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
   let metadata;
 
   try {
-    for (const { obj, parent } of detachedOthers) parent.remove(obj);
-    for (const { obj, parent } of detachedSelf) parent.remove(obj);
+    for (const obj of visibility.keys()) obj.visible = false;
     if (world.entities) world.entities.render = () => {};
     world.onRender = [];
     if (world.reactiveDebugParams) world.reactiveDebugParams.smartCull = false;
@@ -363,7 +379,7 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     Object.assign(world.cameraWorldPos, { x: bevAt[0], y: bevAt[1], z: bevAt[2] });
     if (world.scene) world.scene.fog = null;
     world.render();
-    bevCtx.drawImage(world.renderer.domElement, 0, 0, layout.bev.width, layout.bev.height);
+    const seenTopCells = drawSeenSurface(bevCtx, world.renderer.domElement, bevSpec, grid, eyePoint);
 
     const project = (pt) => overviewProject(pt, bevView.camera, origin, layout.bev.width, layout.bev.height);
     const pins = bevSpec.markers.map((pin, i) => overviewMarker(pin, i, project));
@@ -373,8 +389,8 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     drawFacingAndGoalOnBev(bevCtx, bevSpec, project, player, spec.hud);
     ctx.drawImage(bevLayer, layout.bev.x, layout.bev.y);
 
-    // 2) Right 2x2 fixed-cardinal perspective elevation panels (keep nearby mobs/players/boats visible; hide only self)
-    reattach(detachedOthers);
+    // 2) Right 3x2 fixed-cardinal perspective elevation panels (keep nearby mobs/players/boats visible; hide only self)
+    for (const [obj, visible] of visibility) if (!own.has(obj)) obj.visible = visible;
     activeOrthoCamera = null;
     const eye = [position.x, position.y + spec.eyeHeight, position.z];
     const pitchRad = (spec.pitchDeg * Math.PI) / 180;
@@ -383,8 +399,10 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     origin.update(...eye);
 
     for (const tile of layout.tiles) {
-      const tileFov = tile.vertical ? Math.min(105, Math.max(spec.fov, 95)) : spec.fov;
-      const cam = new PerspectiveCamera(tileFov, tile.width / tile.height, 0.1, 180);
+      // Portrait tiles must still cover diagonals between adjacent cube faces.
+      const aspect = tile.width / tile.height;
+      const tileFov = Math.max(spec.fov, 90, 360 * Math.atan(1 / aspect) / Math.PI);
+      const cam = new PerspectiveCamera(tileFov, aspect, 0.01, 180);
       cam.userData = { ...(cam.userData ?? {}), offscreenTerrain: true };
       cam.position.set(origin.toSceneX(eye[0]), origin.toSceneY(eye[1]), origin.toSceneZ(eye[2]));
       cam.up.set(tile.up[0], tile.up[1], tile.up[2]);
@@ -432,7 +450,7 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
       facingCardinal,
       cardinals: layout.tiles.map((t) => ({ id: t.id, label: t.label, viewport: { x: t.x, y: t.y, width: t.width, height: t.height } })),
       labels,
-      source: 'client-loaded-world',
+      source: 'client-loaded-world', layers: 'seen-top-surfaces-and-eye-views', eye, seenTopCells,
     };
   } finally {
     world.renderer.render = old.render;
@@ -443,8 +461,7 @@ export function captureSubmap(world, input, { position, dimension, width = SUBMA
     if (world.reactiveDebugParams) world.reactiveDebugParams.smartCull = old.smartCull;
     if (world.entities) world.entities.render = old.entityRender;
     world.onRender = old.onRender;
-    reattach(detachedOthers);
-    reattach(detachedSelf);
+    for (const [obj, visible] of visibility) obj.visible = visible;
     world.render();
   }
 

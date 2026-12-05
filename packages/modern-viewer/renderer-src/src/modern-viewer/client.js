@@ -1171,7 +1171,7 @@ async function initializeRenderer(version) {
       if (!socket.connected || !rendererReady) throw new Error('submap connection unavailable');
       return captureSubmap(globalThis.world, options, {
         position: latestPosition?.pos, dimension: npcWorldContext.dimension,
-        width: options.width ?? 1008, height: options.height ?? 504, document,
+        grid: perceptionGrid, selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
       });
     };
     viewerEffectSystem = new ViewerEffectSystem({

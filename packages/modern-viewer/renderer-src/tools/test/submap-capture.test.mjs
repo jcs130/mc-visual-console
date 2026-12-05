@@ -7,11 +7,12 @@ import {
   SUBMAP_DEFAULT_WIDTH,
   SUBMAP_SCHEMA,
   captureSubmap,
+  drawSeenSurface,
   dominantCardinalFromYaw,
   facingVectorFromYaw,
   submapLayout,
   submapSpec,
-} from '../src/modern-viewer/submap-capture.js';
+} from '../../src/modern-viewer/submap-capture.js';
 
 function fakeCanvas(width = 896, height = 504) {
   const ops = [];
@@ -95,7 +96,7 @@ test('submapSpec validates bounds and merges goal marker + HUD clearances', () =
   assert.throws(() => submapSpec({ span: 5 }, { x: 0, y: 64, z: 0 }), /span/);
 });
 
-test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores camera/state cleanly', () => {
+test('captureSubmap renders BEV + 6 cardinal views, overlays HUD, and restores camera/state cleanly', () => {
   const originalCamera = { id: 'orig-cam' };
   const originState = { x: 1, y: 2, z: 3 };
   const canvases = [];
@@ -108,7 +109,12 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
     },
   };
   let renderCalls = 0;
+  const self = { visible: true };
+  const friend = { visible: true };
+  const hidden = { visible: false };
+  const seen = [];
   const world = {
+    entities: { entities: { 5: self, 6: friend, 7: hidden } },
     camera: originalCamera,
     cameraWorldPos: { x: 10, y: 70, z: 20 },
     worldSizeParams: { minY: -64, worldHeight: 384 },
@@ -128,7 +134,14 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
       domElement: { width: 896, height: 504 },
       render() {},
     },
-    render() { renderCalls++; },
+    render() {
+      renderCalls++;
+      seen.push([self.visible, friend.visible, hidden.visible]);
+      if (this.camera.isPerspectiveCamera) {
+        assert.ok(this.camera.fov >= 90);
+        assert.ok(Math.tan(this.camera.fov * Math.PI / 360) * this.camera.aspect >= 1 - 1e-10);
+      }
+    },
     onRender: [() => {}],
   };
 
@@ -143,7 +156,7 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
       goal: { at: [40, -60], label: '村庄' },
       clearances: { north: '畅通 48m', east: '阻挡 4m', up: '露天', down: '草方1m' },
     },
-  }, { position: { x: 0, y: 64, z: 0 }, dimension: 'minecraft:overworld', document: doc });
+  }, { position: { x: 0, y: 64, z: 0 }, dimension: 'minecraft:overworld', document: doc, selfId: 5, grid: airGrid });
 
   assert.ok(out.png.startsWith('data:image/png;base64,'));
   assert.equal(out.metadata.schema, SUBMAP_SCHEMA);
@@ -153,6 +166,11 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
   assert.equal(out.metadata.cardinals.length, CARDINALS.length);
   // 1 BEV + 6 cubemap views (N/E/U/S/W/D) + 1 restore render = 8 renders
   assert.equal(renderCalls, 8);
+  assert.deepEqual(out.metadata.eye, [0,65.62,0]);
+  assert.equal(out.metadata.layers, 'seen-top-surfaces-and-eye-views');
+  assert.deepEqual(seen[0], [false,false,false]);
+  for (const tile of seen.slice(1,7)) assert.deepEqual(tile,[false,true,false]);
+  assert.deepEqual(seen[7], [true,true,false]);
   // Restored cleanly
   assert.equal(world.camera, originalCamera);
   assert.deepEqual(world.cameraWorldPos, { x: 10, y: 70, z: 20 });
@@ -165,4 +183,51 @@ test('captureSubmap renders BEV + 4 cardinal views, overlays HUD, and restores c
   assert.ok(texts.some((t) => t.includes('东(+X)') && t.includes('阻挡 4m')));
   assert.ok(texts.some((t) => t.includes('上(+Y)') && t.includes('露天')));
   assert.ok(texts.some((t) => t.includes('下(-Y)') && t.includes('草方1m')));
+});
+
+
+const airGrid = { block: () => ({ name: 'air' }), top: () => null };
+const solid = { name: 'stone', shapes: [[0,0,0,1,1,1]] };
+const position = { x: .5, y: 64, z: .5 };
+
+test('overhead crop excludes walls, hidden floors and roofs above the eye', () => {
+  const spec = submapSpec({}, position).bevSpec;
+  const ctx = fakeCanvas().getContext('2d');
+  const eye = { ...position, y: 65.62 };
+  const grid = {
+    block: (x,y) => x === 1 && y === 65 ? solid : airGrid.block(),
+    top: (x,z) => z === 0 ? [64,66,64][x] : null,
+  };
+  assert.equal(drawSeenSurface(ctx, {}, spec, grid, eye), 1);
+  assert.equal(drawSeenSurface(ctx, {}, spec, { ...grid, block: airGrid.block }, eye), 2);
+  assert.equal(drawSeenSurface(ctx, {}, spec, { ...grid, block: () => null }, eye), 0);
+});
+
+test('missing and buried eyes reject before rendering and the eye cannot be raised over a wall', () => {
+  const world = { renderer: {}, sceneOrigin: {}, cameraWorldPos: {}, render() { assert.fail(); } };
+  for (const block of [() => solid, () => null]) {
+    assert.throws(() => captureSubmap(world, {}, { position, grid: { block } }), /eye blocked or unloaded/);
+  }
+  assert.throws(() => submapSpec({eyeHeight: 6}, position), /eyeHeight/);
+});
+
+test('a failed perspective draw restores the camera, entity visibility and render hooks', () => {
+  const self = {visible:true};
+  const camera = {};
+  const onRender = [() => {}];
+  const render = () => {};
+  const world = {
+    camera, onRender, cameraWorldPos:{...position}, finishedChunks:{'0,0':true},
+    worldSizeParams:{minY:-64,worldHeight:384},
+    entities:{playerEntity:self,render}, renderer:{render,domElement:{}},
+    sceneOrigin:{x:0,y:0,z:0,update(){},toSceneX:x=>x,toSceneY:y=>y,toSceneZ:z=>z},
+    render(){if(this.camera.isPerspectiveCamera)throw Error('draw failed');},
+  };
+  assert.throws(() => captureSubmap(world, {}, {position,grid:airGrid,document:{createElement:()=>fakeCanvas()}}), /draw failed/);
+  assert.equal(self.visible,true);
+  assert.equal(world.camera,camera);
+  assert.deepEqual(world.cameraWorldPos,position);
+  assert.equal(world.onRender,onRender);
+  assert.equal(world.entities.render,render);
+  assert.equal(world.renderer.render,render);
 });
