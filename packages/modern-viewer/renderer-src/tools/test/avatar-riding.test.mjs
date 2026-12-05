@@ -5,6 +5,19 @@ import {PlayerObject} from 'skinview3d';
 import {PoseDrivenPlayerAnimation} from '../../src/modern-viewer/avatar-motion.js';
 import {PaperYsmAnimation} from '../../src/modern-viewer/paper-ysm-animation.js';
 import {PaperYsmPlayers} from '../../src/modern-viewer/paper-ysm.js';
+import {createPaperSkinActor} from '../../src/modern-viewer/paper-skin.js';
+
+test('uploaded Slim PNG rides instead of running in a moving boat and resets on dismount',async()=>{
+  const actor=await createPaperSkinActor({skin:{model:'slim'}},'slim',{loadTexture:async()=>new THREE.Texture()});
+  try {
+    actor.animate({motion:{riding:true,horizontalSpeed:6}},1000);
+    assert.equal(actor.animationState.base,'ride');
+    assert.ok(actor.playerObject.skin.leftLeg.rotation.x < -1.3);
+    actor.animate({motion:{riding:false,horizontalSpeed:0}},1100);
+    assert.equal(actor.animationState.base,'idle');
+    assert.ok(Math.abs(actor.playerObject.skin.leftLeg.rotation.x)<1e-6);
+  } finally { actor.dispose(); }
+});
 
 test('vanilla passenger changes pose without another position sample and clears on explicit dismount',()=>{
   const player=new PlayerObject(), animation=new PoseDrivenPlayerAnimation({now:()=>1000});

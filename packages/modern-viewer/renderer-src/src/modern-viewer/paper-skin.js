@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { PlayerObject } from 'skinview3d/libs/model.js';
 import { loadImage, loadSkinToCanvas } from 'skinview-utils';
 import { nativeHumanoidWalkAngles } from '../native-viewer/native-player-motion.js';
+import { SKIN_RIDE_ROTATIONS } from './avatar-motion.js';
 
 async function loadSkinTexture(row){
   const image=await loadImage('data:image/png;base64,'+row.base64);
@@ -22,11 +23,13 @@ export async function createPaperSkinActor(bundle,model,{loadTexture=loadSkinTex
     originalWidth:row.width,originalHeight:row.height,selectionSource:'web_viewer_override',completeEntityParityVerified:false},
     animate(state,now){
       const motion=state.motion??{},dt=previous===null?0:Math.max(0,Math.min(.1,(now-previous)/1000));previous=now;
-      const speed=motion.bodyState?.canAct===false?0:Math.max(0,Math.min(1,(motion.horizontalSpeed??0)/4));phase+=dt*20*speed;
+      const riding=motion.riding===true && motion.bodyState?.canAct!==false && !motion.sleepState?.sleeping && motion.pose!=='sleeping' && motion.pose!==2;
+      const speed=riding||motion.bodyState?.canAct===false?0:Math.max(0,Math.min(1,(motion.horizontalSpeed??0)/4));phase+=dt*20*speed;
       const pose=nativeHumanoidWalkAngles({position:phase,speed}).skinview;
       for(const [name,angle]of Object.entries(pose))player.skin[name].rotation.set(angle.x,angle.y,angle.z,angle.order);
+      if(riding)for(const [name,x,y,z]of SKIN_RIDE_ROTATIONS)player.skin[name].rotation.set(x,y,z,'ZYX');
       player.skin.head.rotation.x=-(state.pitch??0);
-      root.visible=true;this.animationState={base:speed>0?'walk':'idle',errors:[],source:'same_connection_motion',completeEntityParityVerified:false};
+      root.visible=true;this.animationState={base:riding?'ride':speed>0?'walk':'idle',errors:[],source:'same_connection_motion',completeEntityParityVerified:false};
     },
     headAnchor(){return root.localToWorld(new THREE.Vector3(0,1.9,0));},
     dispose(){root.removeFromParent();player.traverse(part=>{part.geometry?.dispose();const materials=Array.isArray(part.material)?part.material:[part.material];for(const material of materials)material?.dispose();});texture.dispose();root.clear();}};

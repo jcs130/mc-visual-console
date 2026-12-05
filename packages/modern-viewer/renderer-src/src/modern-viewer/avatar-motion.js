@@ -704,10 +704,7 @@ function applyLocomotionPose(pose, state, weight, motion, time) {
     return;
   }
   if (state === "ride") {
-    addRotation(pose, "leftArm", -Math.PI / 5, 0, 0, weight);
-    addRotation(pose, "rightArm", -Math.PI / 5, 0, 0, weight);
-    addRotation(pose, "rightLeg", -1.4137167, -Math.PI / 10, -Math.PI / 40, weight);
-    addRotation(pose, "leftLeg", -1.4137167, Math.PI / 10, Math.PI / 40, weight);
+    for (const [joint,x,y,z] of SKIN_RIDE_ROTATIONS) addRotation(pose,joint,x,y,z,weight);
   }
 }
 
@@ -770,6 +767,14 @@ function addPosition(pose, name, x, y, z, weight) {
   target.y += y * weight;
   target.z += z * weight;
 }
+
+// The streamed skin and local PNG override use the same skinview joint basis.
+export const SKIN_RIDE_ROTATIONS = [
+  ["leftArm", -Math.PI / 5, 0, 0],
+  ["rightArm", -Math.PI / 5, 0, 0],
+  ["rightLeg", -1.4137167, -Math.PI / 10, -Math.PI / 40],
+  ["leftLeg", -1.4137167, Math.PI / 10, Math.PI / 40],
+];
 
 function addRotation(pose, name, x, y, z, weight) {
   const target = pose[name]?.rotation;
