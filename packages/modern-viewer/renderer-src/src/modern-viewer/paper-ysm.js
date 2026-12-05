@@ -244,6 +244,12 @@ export class PaperYsmPlayers {
     local.position=pos?{...pos}:null;local.at=now;this.fallback.set(uuid,local);
     const motion=latest && now-latest.at<2000?{...latest.row}:{horizontalSpeed:local.speed,equipment:entity.equipment,crouching:!!(Number(entity.metadata?.[0])&2),sprinting:!!(Number(entity.metadata?.[0])&8),pose:entity.metadata?.[6],headPitchDegrees:-(entity.pitch??0)*180/Math.PI};
     if (!latest || now-latest.at>=2000) Object.assign(motion,observedHandUse(entity));
+    // Mount links outlive velocity samples. A fresh dismount also wins over
+    // a delayed motion packet from before the passenger left the vehicle.
+    if(typeof entity.riding==='boolean') {
+      motion.riding=entity.riding;
+      motion.vehicleType=entity.riding?entity.vehicleType:null;
+    }
     if(local.body && now-local.body.at<600 && local.body.entityId===entity.id && local.body.epoch===this.states.get(uuid)?.epoch) {
       for(const key of ['inWater','onGround'])if(typeof local.body[key]==='boolean')motion[key]=local.body[key];
       for(const key of ['verticalSpeed','health','maxHealth'])if(Number.isFinite(local.body[key]))motion[key]=local.body[key];

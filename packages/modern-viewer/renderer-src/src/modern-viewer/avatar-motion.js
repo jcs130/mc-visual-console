@@ -136,8 +136,8 @@ export function normalizeMotionFrame(raw, previous, receivedAt = Date.now()) {
     riding: booleanValue(
       source.riding,
       entity.riding,
-      source.vehicle != null ? true : undefined,
-      entity.vehicle != null ? true : undefined,
+      source.vehicle !== undefined ? source.vehicle != null && source.vehicle !== false : undefined,
+      entity.vehicle !== undefined ? entity.vehicle != null && entity.vehicle !== false : undefined,
       prior?.riding,
       false,
     ),
@@ -907,7 +907,8 @@ function motionSampleIdentity(raw, frame) {
   const source = record(raw);
   const entity = record(source.entity);
   const explicitSeq = finiteInteger(source.seq) ?? finiteInteger(entity.seq);
-  if (explicitSeq !== null) return `seq:${explicitSeq}`;
+  // Passenger updates can arrive separately from movement snapshots.
+  if (explicitSeq !== null) return `seq:${explicitSeq}:ride:${frame.riding}`;
 
   // When the producer has no sequence number, captured time plus every field
   // that can affect pose or locomotion forms a stable retransmission key. Do
