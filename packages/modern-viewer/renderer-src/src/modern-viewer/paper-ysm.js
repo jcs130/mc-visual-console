@@ -154,7 +154,7 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
 
 /** Mounted only onto a currently tracked vanilla player entity with the same UUID. */
 export class PaperYsmPlayers {
-  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,presentation=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();}
+  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,presentation=()=>null,performance=()=>null,ownerUuid=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.performance=performance;this.ownerUuid=ownerUuid;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();}
   asset(bundle,{maxBytes=8*1024*1024}={}){if(bundle?.schemaVersion!==1||!['ysm-bedrock-original','minecraft-skin-original'].includes(bundle.format)||!bundle.assetSha256)return;
     if(this.assets.has(bundle.assetSha256))return;
     const size=Object.values(bundle.files??{}).reduce((n,f)=>n+(f.base64?.length??0),0);if(size>Math.min(16*1024*1024,maxBytes))return;
@@ -311,6 +311,8 @@ export class PaperYsmPlayers {
   remove(uuid){this.unmount(uuid);this.states.delete(uuid);this.motions.delete(uuid);this.fallback.delete(uuid);this.overrides.delete(uuid);this.selectionNotices.delete(uuid);}
   clear(){for(const uuid of [...this.states.keys()])this.remove(uuid);this.assets.clear();this.assetSizes.clear();this.assetBytes=0;this.sequence++;}
   tick(now) {
+    const performanceState=this.performance();
+    const owner=performanceState?this.ownerUuid()?.toLowerCase():null;
     for(const [uuid,observed]of this.states) {
       const row=this.effective(observed);
       const entity=this.entity(row.entityId),rendered=this.rendered(row.entityId),bound=entity?.uuid?.toLowerCase()===uuid && rendered;
@@ -322,7 +324,7 @@ export class PaperYsmPlayers {
         current.actor.setPresentation?.(this.presentation());
         current.actor.root.visible=!entity.metadata?.[0] || (entity.metadata[0]&32)===0;
         // The renderer's native scene entity already carries this player's yaw.
-        current.actor.animate({...row,renderedYaw:rendered.rotation.y,pitch:entity.pitch,equipment:entity.equipment,motion:this.motionFor(uuid,entity,now)},now);
+        current.actor.animate({...row,renderedYaw:rendered.rotation.y,pitch:entity.pitch,equipment:entity.equipment,motion:this.motionFor(uuid,entity,now),performance:uuid===owner?performanceState:null},now);
         if(!current.anchorAt || now-current.anchorAt>=100){const anchor=current.actor.headAnchor?.();current.anchorAt=now;
           current.anchor=anchor?rendered.worldToLocal(anchor):null;
           if(current.anchor)current.actor.framingHeight=Math.max(.5,current.anchor.y-.22);}
