@@ -1,5 +1,6 @@
 import {compilePaperMolang} from './paper-ysm-molang.js';
 import {applyPaperShieldPose} from './paper-ysm-shield-pose.js';
+import {resolveYsmPerformanceState, selectYsmExtraAnimation, applyYsmPerformanceOverlay} from './paper-ysm-performance.js';
 const object = v => v && typeof v === 'object' && !Array.isArray(v);
 const vector = v => Array.isArray(v) && v.length === 3;
 const catmull = (a, b, c, d, t) => .5 * ((2 * b) + (-a + c) * t + (2*a - 5*b + 4*c - d) * t*t + (-a + 3*b - 3*c + d) * t*t*t);
@@ -147,8 +148,10 @@ export class PaperYsmAnimation {
     // head_pitch query is positive up, as is legacy Mineflayer pitch in radians.
     // Convert here once so authored hair/eye tracks and the Head look agree.
     const headPitch=m.headPitchDegrees!==undefined?-m.headPitchDegrees:(state.pitch??0)*180/Math.PI;
+    const performanceState=!restricted && state.performance?resolveYsmPerformanceState(state.performance,now):null;
+    const perf=performanceState?.fresh?performanceState:null;
     const queries={'query.life_time':(now-this.start)/1000,'query.ground_speed':speed,'query.is_jumping':Number(m.onGround===false),
-      'ysm.head_yaw':m.headYawDegrees??0,'ysm.head_pitch':headPitch,'ysm.is_close_eyes':0};
+      'ysm.head_yaw':m.headYawDegrees??0,'ysm.head_pitch':headPitch,'ysm.is_close_eyes':perf?Number(perf.closeEyes):0};
     if(typeof m.onGround==='boolean')queries['query.is_on_ground']=Number(m.onGround);
     queries['query.is_riding']=Number(seated);
     if(seated){queries['query.ground_speed']=0;queries['query.is_jumping']=0;}
@@ -205,8 +208,14 @@ export class PaperYsmAnimation {
         }catch(error){this.errors.push(error.message);}
       }
     }
-    if(!restricted && m.hurt && m.hurt.ageSeconds>=0 && m.hurt.ageSeconds<.5)layer('hurt',this.main,'attacked',{token:m.hurt.sequence,seconds:m.hurt.ageSeconds});
-    if(!restricted && state.animation && !['idle','empty'].includes(state.animation))layer('extra',this.extra?.animations?.[state.animation]?this.extra:this.main,state.animation);
+    const hurtActive=Boolean(!restricted && m.hurt && m.hurt.ageSeconds>=0 && m.hurt.ageSeconds<.5);
+    if(hurtActive)layer('hurt',this.main,'attacked',{token:m.hurt.sequence,seconds:m.hurt.ageSeconds});
+    const explicitExtra=state.animation && !['idle','empty'].includes(state.animation)?state.animation:null;
+    const swinging=keep.has('swing0')||keep.has('swing1')||(m.swing?.ageSeconds>=0&&m.swing.ageSeconds<.5);
+    const linkedExtra=!explicitExtra && perf&&['idle','sneaking'].includes(base)
+      ?selectYsmExtraAnimation(perf,this.extra,{restricted,moving:this.moving,onGround:m.onGround,inWater:m.inWater,hurt:hurtActive,swinging,usingItem:m.usingItem===true}):null;
+    const resolvedExtra=explicitExtra??linkedExtra;
+    if(!restricted && resolvedExtra)layer('extra',this.extra?.animations?.[resolvedExtra]?this.extra:this.main,resolvedExtra);
     for(let n=0;n<8;n++)if(this.main.animations?.['parallel'+n])layer('parallel'+n,this.main,'parallel'+n,{loop:true,additiveRotation:true});
     // The native Head bone also follows the actual look direction, even when
     // the authored animation has no head channel.
@@ -214,6 +223,7 @@ export class PaperYsmAnimation {
     // Convert live look here, once; changing the query sign instead reverses
     // authored whole-body banking (e.g. Cormy's run Root.rotation.z).
     const head=this.model.bones.get(this.lookBone);if(head && !restricted){head.rotation.x-=queries['ysm.head_pitch']*Math.PI/180;head.rotation.y-=queries['ysm.head_yaw']*Math.PI/180;}
+    if(perf?.active)applyYsmPerformanceOverlay(this.model,perf,now,{head:!hurtActive&&!swinging&&m.usingItem!==true});
     for(const key of this.layers.keys())if(!keep.has(key))this.layers.delete(key);
     // Only keep lower-body locomotion locked. Live expression, look and hand
     // overlays can still animate while boat motion would otherwise drive gait.
@@ -223,7 +233,7 @@ export class PaperYsmAnimation {
     }
     if(this.controllers.length)this.errors.push('YSM_CUSTOM_CONTROLLERS_UNSUPPORTED');
     const shieldPose=shieldFallback?applyPaperShieldPose(this.model,shieldFallback.hand,shieldFallback.mainArm,shieldFallback.pitch):null;
-    return {base:downed?'downed':base,canAct:!inhibited,shieldPose,waterSource:m.waterSource??(pose==='swimming'?'entity_pose':null),inWater:m.inWater??null,clips:[...this.selected],errors:[...new Set(this.errors)],ignoredBones:[...ignoredBones],completeEntityParityVerified:false};
+    return {base:downed?'downed':base,canAct:!inhibited,shieldPose,waterSource:m.waterSource??(pose==='swimming'?'entity_pose':null),inWater:m.inWater??null,clips:[...this.selected],errors:[...new Set(this.errors)],ignoredBones:[...ignoredBones],...(perf?{performance:{mood:perf.mood,speaking:perf.speaking,singing:perf.singing,extra:resolvedExtra??null}}:{}),completeEntityParityVerified:false};
   }
   // Blend the authored locomotion before applying live look, attacks and held
   // item layers; easing a gait must never delay a hit or reuse an old aim.

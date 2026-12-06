@@ -4,6 +4,7 @@ import {createHeldMapPreview} from './held-map-preview.js';
 import {TextDisplays} from './text-displays.js';
 import {loadTextDisplayFont} from './text-display-font.js';
 import {PaperYsmPlayers,paperYsmAvailabilityText,installPaperYsmRenderGuard} from './paper-ysm.js';
+import {normalizeYsmPerformanceSample} from './paper-ysm-performance.js';
 import {installAppearanceSettings} from './appearance-settings.js';
 import {loadPaperBundledAppearances,PaperBundledAppearanceSelection} from './paper-bundled-appearance.js';
 import paperYsmItemModels from 'mc-assets/dist/blockStatesModels.json';
@@ -19,7 +20,33 @@ let cortiContentEpoch = null;
 let cortiContentDisposed = false;
 let cortiContentError = null;
 const cortiAppearances=new Map();
-const cortiYsmPlayers=new PaperYsmPlayers({itemModels:paperYsmItemModels.models.latest,entity:id=>entityCache.get(String(id))??(pendingAvatarState?.entity?.id===id?pendingAvatarState.entity:null),rendered:id=>globalThis.world?.entities?.entities?.[String(id)],presentation:()=>activeScenePolicy});
+function ownPerformanceUuid() {
+  const entity=resolveOwnAvatarEntity();
+  return entity?.isSelf===true && typeof entity.uuid==='string' ? entity.uuid.toLowerCase() : null;
+}
+let cortiPerformanceState=null;
+function bindCortiPerformance(data, owner) {
+  const sample=normalizeYsmPerformanceSample(data,performance.now(),Date.now());
+  cortiPerformanceState=sample && owner && owner===ownPerformanceUuid() ? {owner,sample} : null;
+}
+function currentCortiPerformance() {
+  if (cortiPerformanceState?.owner!==ownPerformanceUuid()) cortiPerformanceState=null;
+  return cortiPerformanceState?.sample ?? null;
+}
+let cortiPerformanceTimer=null;
+let cortiPerformanceRequest=null;
+const cortiYsmPlayers=new PaperYsmPlayers({
+  itemModels:paperYsmItemModels.models.latest,
+  entity:id=>entityCache.get(String(id))??(pendingAvatarState?.entity?.id===id?pendingAvatarState.entity:null),
+  rendered:id=>globalThis.world?.entities?.entities?.[String(id)],
+  presentation:()=>activeScenePolicy,
+  performance:currentCortiPerformance,
+  ownerUuid:ownPerformanceUuid,
+});
+function clearCortiPerformance() {
+  cortiPerformanceState=null;
+  cortiPerformanceRequest?.abort();
+}
 let cortiYsmRenderGuard=null;
 let appearanceSubject=null,appearanceUiAt=-Infinity,cortiLocalAppearance=null,cortiLocalAppearanceError=null,cortiOwnAppearanceEntity=null;
 const appearanceUi=installAppearanceSettings({document,window,hidden:isPhotoView||isObsOverlay,
@@ -87,7 +114,7 @@ if (typeof isObsOverlay !== 'undefined' && isObsOverlay) {
 }
 socket.on('mapFrame', event => cortiMapPhotos.handleFrame(event));
 socket.on('textDisplay', event => cortiTextDisplays.handle(event));
-const cortiAppearanceClear=()=>{cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();};
+const cortiAppearanceClear=()=>{clearCortiPerformance();cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();};
 socket.on('disconnect', () => {cortiContentClear();cortiAppearanceClear();});
 socket.on('viewerReset', () => {cortiContentClear();cortiAppearanceClear();});
 loadViewerContentAssets(fetch,{minecraftVersion:cortiContentMinecraftVersion}).then(({assets,texture})=>{
@@ -125,5 +152,38 @@ function cortiAnimateNativeContent(now) {
   requestAnimationFrame(cortiAnimateNativeContent);
 }
 if (typeof isObsOverlay === 'undefined' || !isObsOverlay) requestAnimationFrame(cortiAnimateNativeContent);
-window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),stats:()=>({ysm:cortiYsmPlayers.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
-window.addEventListener('pagehide',()=>{cortiContentDisposed=true;cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=null;appearanceUi.dispose();cortiYsmPlayers.clear();cortiNativeParticles.dispose();cortiMapPhotos.dispose();cortiTextDisplays.dispose();cortiContentStatus.remove();cortiHeldMapPreview.dispose();},{once:true});
+if ((typeof isObsOverlay === 'undefined' || !isObsOverlay) && (typeof isPhotoView === 'undefined' || !isPhotoView)) {
+  const pollPerformance = async () => {
+    if (cortiContentDisposed) return;
+    // A background capture can still be live. Keep samples fresh at reduced frequency.
+    let nextDelay = document.hidden ? 700 : 350;
+    const owner = ownPerformanceUuid();
+    if (!owner) {
+      cortiPerformanceState = null;
+    } else {
+      const request = new AbortController();
+      cortiPerformanceRequest = request;
+      try {
+        const res = await fetch('/overlay/performance.json', {
+          cache: 'no-store', signal: AbortSignal.any([request.signal, AbortSignal.timeout(1200)]),
+        });
+        const data = res.ok ? await res.json() : null;
+        if (!request.signal.aborted) {
+          bindCortiPerformance(data,owner);
+          if (!data?.available) nextDelay = 10_000;
+        }
+      } catch {
+        if (!request.signal.aborted) {
+          cortiPerformanceState = null;
+          nextDelay = 10_000;
+        }
+      } finally {
+        cortiPerformanceRequest = null;
+      }
+    }
+    if (!cortiContentDisposed) cortiPerformanceTimer = setTimeout(pollPerformance, nextDelay);
+  };
+  void pollPerformance();
+}
+window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),setPerformance:value=>{bindCortiPerformance(value && {...value,available:true},ownPerformanceUuid());},stats:()=>({ysm:cortiYsmPlayers.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
+window.addEventListener('pagehide',()=>{cortiContentDisposed=true;clearCortiPerformance();clearTimeout(cortiPerformanceTimer);cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=null;appearanceUi.dispose();cortiYsmPlayers.clear();cortiNativeParticles.dispose();cortiMapPhotos.dispose();cortiTextDisplays.dispose();cortiContentStatus.remove();cortiHeldMapPreview.dispose();},{once:true});
