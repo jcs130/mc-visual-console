@@ -323,8 +323,21 @@ export class PaperYsmPlayers {
       if(current){
         current.actor.setPresentation?.(this.presentation());
         current.actor.root.visible=!entity.metadata?.[0] || (entity.metadata[0]&32)===0;
-        // The renderer's native scene entity already carries this player's yaw.
-        current.actor.animate({...row,renderedYaw:rendered.rotation.y,pitch:entity.pitch,equipment:entity.equipment,motion:this.motionFor(uuid,entity,now),performance:uuid===owner?performanceState:null},now);
+        const motion=this.motionFor(uuid,entity,now);
+        // The seat follows the rendered hull. Use the renderer's absolute look
+        // sample, never the hidden vanilla head bone: other RAF passes reset it
+        // between draws. Match the vanilla boat clamp after wrapping at north.
+        const seat=rendered.userData?._passengerVehicleId ?? rendered.userData?._boatPassengerVehicleId;
+        const look=rendered.userData?._networkHeadYaw;
+        if(motion.riding && rendered.userData?._remoteBoatRotationApplied && seat!=null &&
+          (entity.vehicleId==null || String(entity.vehicleId)===String(seat)) && Number.isFinite(look)){
+          const hull=this.rendered(Number(seat))?.rotation?.y;
+          if(Number.isFinite(hull)){
+            const delta=look-hull;
+            motion.headYawDegrees=Math.max(-105,Math.min(105,Math.atan2(Math.sin(delta),Math.cos(delta))*180/Math.PI));
+          }
+        }
+        current.actor.animate({...row,renderedYaw:rendered.rotation.y,pitch:entity.pitch,equipment:entity.equipment,motion,performance:uuid===owner?performanceState:null},now);
         if(!current.anchorAt || now-current.anchorAt>=100){const anchor=current.actor.headAnchor?.();current.anchorAt=now;
           current.anchor=anchor?rendered.worldToLocal(anchor):null;
           if(current.anchor)current.actor.framingHeight=Math.max(.5,current.anchor.y-.22);}

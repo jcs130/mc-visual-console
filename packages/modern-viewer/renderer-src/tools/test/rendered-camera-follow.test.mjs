@@ -18,3 +18,22 @@ test('camera and avatar share the same rendered sample before culling, with scen
   root.position.x=NaN;assert.equal(renderedEntityPosition(world,42),null);
   restore();world.camera=null;world.render();assert.equal(world.camera,null);
 });
+
+test('follow resolves the current interpolated seat before drawing, without re-driving free cameras',()=>{
+  const rider={position:{x:0,y:64,z:0},userData:{_passengerVehicleId:'12'}};
+  let hullX=0,angle=0,passes=0,followed=null;
+  const world={camera:{userData:{}},sceneOrigin:{getWorldPosition:r=>({...r.position})},
+    entities:{entities:{7:rider},updateVehiclePassengerPositions(){
+      passes++;rider.position.x=hullX-Math.sin(angle)*.2;rider.position.z=-Math.cos(angle)*.2;
+    }},render(){this.entities.updateVehiclePassengerPositions();}};
+  let target=7;
+  const restore=installRenderedCameraFollow(world,()=>{followed=renderedEntityPosition(world,target)},()=>target);
+  for(let frame=0;frame<60;frame++){
+    hullX+=.1;angle+=.1;world.render();
+    assert.deepEqual(followed,rider.position);
+  }
+  const n=passes;target=8;world.render();assert.equal(passes,n+1);
+  target=7;world.camera.userData.offscreenTerrain=true;world.render();assert.equal(passes,n+2);
+  world.camera.userData.offscreenTerrain=false;delete rider.userData._passengerVehicleId;
+  world.render();assert.equal(passes,n+3);restore();
+});

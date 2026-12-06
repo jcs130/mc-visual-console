@@ -66,3 +66,32 @@ test('a reused entity ID cannot suppress a different player body', async () => {
     assert.equal(f.vanilla.visible, true);
   } finally { guard.dispose(); f.players.clear(); }
 });
+
+test('seated YSM head follows native relative look without turning the hull or accumulating yaw',async()=>{
+  const f=await fixture();
+  try {
+    Object.assign(f.entity,{riding:true,vehicleType:'spruce_boat',vehicleId:8});
+    Object.assign(f.rendered.userData,{_passengerVehicleId:'8',_remoteBoatRotationApplied:true});
+    const hull=new THREE.Group();
+    f.players.rendered=id=>id===8?hull:f.rendered;
+    f.rendered.playerObject={skin:{head:{rotation:{y:0}}}};
+    const head=f.rendered.getObjectByName('Head');
+    const direction=()=>new THREE.Vector3(0,0,-1).transformDirection(head.matrixWorld);
+    let clock=100;
+    for(const body of [0,Math.PI/2,Math.PI,-Math.PI/2,Math.PI-.02])for(const delta of [-.6,.6,0]){
+      hull.rotation.y=f.rendered.rotation.y=body;
+      f.rendered.userData._networkHeadYaw=body+delta-2*Math.PI;
+      for(let j=0;j<3;j++)f.players.tick(clock+=20);
+      f.rendered.updateMatrixWorld(true);
+      assert.ok(direction().distanceTo(new THREE.Vector3(-Math.sin(body+delta),0,-Math.cos(body+delta)))<1e-8);
+      assert.equal(f.rendered.rotation.y,body);
+    }
+    f.rendered.userData._networkHeadYaw=hull.rotation.y+2.8;
+    f.players.tick(clock+=20);
+    assert.ok(Math.abs(head.rotation.y+105*Math.PI/180)<1e-8);
+    f.entity.vehicleId=9;f.players.tick(clock+=20);
+    assert.equal(Math.abs(head.rotation.y),0,'stale seat belongs to a different mount');
+    f.entity.vehicleId=null;f.entity.riding=false;f.players.tick(clock+=20);
+    assert.equal(Math.abs(head.rotation.y),0,'release the seat on dismount');
+  }finally{f.players.clear();}
+});
