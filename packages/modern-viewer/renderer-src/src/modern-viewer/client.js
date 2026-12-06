@@ -1215,7 +1215,8 @@ async function initializeRenderer(version) {
     installOrbitControls();
     installDungeonCameraControls();
     installDungeonOcclusion();
-    if (usesWorldAvatar) installRenderedCameraFollow(globalThis.world, () => applyPosition(false, true));
+    if (usesWorldAvatar) installRenderedCameraFollow(globalThis.world, () => applyPosition(false, true),
+      () => focusedCharacterId ?? pendingAvatarState?.entity?.id);
     if (dungeonRoomCoverCache) installCameraWater(globalThis.world, (x,y,z) => dungeonRoomCoverCache.blockAt(x,y,z), undefined,
       { observer: usesWorldAvatar, effects: !usesWorldAvatar });
     installNpcGameplay();
