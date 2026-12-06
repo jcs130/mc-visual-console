@@ -73,7 +73,7 @@ test('renderer waits for late first position without dropping terrain or special
   h.handlers.get('position')({ pos: { x: -420, y: 4, z: 680 }, yaw: 0, pitch: 0 });
   assert.equal(h.events[0], 'chunkPosUpdate');
   assert.ok(h.events.indexOf('special') > h.events.indexOf('chunkPosUpdate'));
-  assert.ok(h.events.indexOf('blockEntities') > h.events.indexOf('loadChunk'));
+  assert.ok(h.events.indexOf('blockEntities') < h.events.indexOf('loadChunk'));
   assert.equal(h.events.filter(e => e === 'blockUpdate').length, 1);
   const count = h.events.length;
   h.handlers.get('position')({ pos: { x: -419, y: 4, z: 680 }, yaw: 0, pitch: 0 });
@@ -95,4 +95,18 @@ test('position before renderer readiness drains terrain only once initialization
   assert.ok(!h.events.includes('loadChunk'), 'latest column event wins while initializing');
   h.handlers.get('blockUpdate')({ pos: { x: 8, y: 64, z: 8 }, stateId: 2 });
   assert.equal(h.events.at(-1), 'blockUpdate', 'live updates continue immediately');
+});
+
+test('queued columns populate both perception readers once and supersede earlier edits',()=>{
+  const h=harness(),calls=[];
+  const load=h.handlers.get('loadChunk'),edit=h.handlers.get('blockUpdate');
+  load({x:-16,z:0,chunk:'old'});
+  edit({pos:{x:-3,y:64,z:2},stateId:10});
+  load({x:-16,z:0,chunk:'fresh'});
+  edit({pos:{x:-3,y:64,z:2},stateId:20});
+  h.context.perceptionGrid={ingest:c=>calls.push(c.chunk),update:(_,id)=>calls.push(id)};
+  h.context.dungeonRoomCoverCache={ingestColumn:(x,z,c)=>calls.push(c),setBlockStateId:(x,y,z,id)=>calls.push(id)};
+  h.handlers.get('position')({pos:{x:-3,y:64,z:2},yaw:0,pitch:0});
+  h.flush();
+  assert.deepEqual(calls,['fresh','fresh',20,20]);
 });

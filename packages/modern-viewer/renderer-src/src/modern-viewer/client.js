@@ -9,7 +9,7 @@ import { installOriginalWorldBanners } from './original-world-banners.js';
 import { missingLoadedChunkOrigins, pendingChunkOrigins, stuckLoadedChunkOrigins, unrenderedGuardChunkOrigins } from "./chunk-loading-guard.js";
 import { blockModelDiagnostics } from "./block-model-diagnostics.js";
 import { captureOverview } from "./overview-capture.js";
-import { captureSubmap } from "./submap-capture.js";
+import { captureSubmap, createSubmapSession } from "./submap-capture.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
 import { installCameraWater } from './camera-water.js';
@@ -591,7 +591,7 @@ let selfAvatarCameraVisibility = null;
 let rendererReady = false;
 let worldPositionReady = false;
 let perceptionGrid = null;
-const submapBevMemory = { dimension: null, cells: new Map() };
+const submapSession = createSubmapSession();
 let initializing = false;
 let selectedPlayerSkin = resolvePlayerSkin(DEFAULT_PLAYER_SKIN_ID);
 let playerSkinStatus = "waiting-for-renderer";
@@ -858,10 +858,18 @@ const stopConnectionStatus = installViewerConnectionStatus(socket, {
   },
 });
 window.addEventListener("beforeunload", stopConnectionStatus, { once: true });
-socket.on("viewerReset", () => {
+function clearCaptureGeometry() {
   perceptionGrid?.clear();
-  submapBevMemory.dimension = null;
-  submapBevMemory.cells.clear();
+  pendingChunks.clear();
+  pendingBlockUpdates.length = 0;
+}
+socket.on("biome", data => {
+  if (submapSession.bind(data)) clearCaptureGeometry();
+});
+socket.on("disconnect", () => { submapSession.reset(); clearCaptureGeometry(); });
+socket.on("viewerReset", () => {
+  submapSession.reset();
+  clearCaptureGeometry();
   columnLoadedAt.clear();
   lastWorkerSectionKey = "";
   resetObsHands();
@@ -968,15 +976,15 @@ socket.on("loadChunk", (data) => {
   const key = `${data.x},${data.z}`;
   if (typeof columnLoadedAt !== "undefined") columnLoadedAt.set(key, Date.now());
   const normalized = normalizeChunk(data);
-  perceptionGrid?.ingest(normalized);
-  dungeonRoomCoverCache?.ingestColumn(data.x, data.z, normalized.chunk);
   if (rendererReady && worldPositionReady) {
+    perceptionGrid?.ingest(normalized);
+    dungeonRoomCoverCache?.ingestColumn(data.x, data.z, normalized.chunk);
     worldView.emit("loadChunk", normalized);
     if (typeof scheduleChunkLoadingGuardRefresh === "function") scheduleChunkLoadingGuardRefresh();
     else refreshChunkLoadingGuards();
     scheduleDungeonOcclusionCheck();
   }
-  else pendingChunks.set(key, { type: "load", data: normalized });
+  else queueInitialColumn(key, "load", normalized);
 });
 
 socket.on("unloadChunk", (data) => {
@@ -984,24 +992,24 @@ socket.on("unloadChunk", (data) => {
   if (!data || !Number.isFinite(data.x) || !Number.isFinite(data.z)) return;
   const key = `${data.x},${data.z}`;
   if (typeof columnLoadedAt !== "undefined") columnLoadedAt.delete(key);
-  perceptionGrid?.remove(data.x,data.z);
-  dungeonRoomCoverCache?.removeColumn(data.x, data.z);
   if (rendererReady && worldPositionReady) {
+    perceptionGrid?.remove(data.x,data.z);
+    dungeonRoomCoverCache?.removeColumn(data.x, data.z);
     worldView.emit("unloadChunk", data);
     if (typeof scheduleChunkLoadingGuardRefresh === "function") scheduleChunkLoadingGuardRefresh();
     else refreshChunkLoadingGuards();
     scheduleDungeonOcclusionCheck();
   }
-  else pendingChunks.set(key, { type: "unload", data });
+  else queueInitialColumn(key, "unload", data);
 });
 
 socket.on("blockUpdate", (data) => {
   if (isObsOverlay) return;
   if (!data?.pos || !Number.isFinite(data.stateId)) return;
   const normalized = { ...data, pos: toVec3(data.pos) };
-  perceptionGrid?.update(normalized.pos,normalized.stateId);
-  dungeonRoomCoverCache?.setBlockStateId(Math.floor(data.pos.x), Math.floor(data.pos.y), Math.floor(data.pos.z), data.stateId);
   if (rendererReady && worldPositionReady) {
+    perceptionGrid?.update(normalized.pos,normalized.stateId);
+    dungeonRoomCoverCache?.setBlockStateId(Math.floor(data.pos.x), Math.floor(data.pos.y), Math.floor(data.pos.z), data.stateId);
     clearRemovedSpecialBlockMaterial(globalThis.world, normalized.pos, globalThis.mcData?.blocksByStateId?.[data.stateId]?.name);
     worldView.emit("blockUpdate", normalized);
     scheduleDungeonOcclusionCheck();
@@ -1175,7 +1183,7 @@ async function initializeRenderer(version) {
       if (!socket.connected || !rendererReady) throw new Error('submap connection unavailable');
       return captureSubmap(globalThis.world, options, {
         position: latestPosition?.pos, dimension: npcWorldContext.dimension,
-        grid: perceptionGrid, memory: submapBevMemory, selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
+        grid: perceptionGrid, ...submapSession.context(), selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
       });
     };
     viewerEffectSystem = new ViewerEffectSystem({
@@ -1256,15 +1264,11 @@ function flushPendingWorld() {
   applyPosition(true);
   worldPositionReady = true;
   syncSpecialBlockMaterials(globalThis.world, pendingBlockEntities);
+  if (pendingBlockEntities) worldView.emit("blockEntities", pendingBlockEntities);
   for (const event of pendingChunks.values()) {
     if (event.type === "load") {
-      const key = `${event.data.x},${event.data.z}`;
-      if (perceptionGrid && !perceptionGrid.columns.has(key) && !perceptionGrid.rawColumns.has(key)) {
-        perceptionGrid.ingest(event.data);
-      }
-      if (dungeonRoomCoverCache && !dungeonRoomCoverCache.columns.has(key)) {
-        dungeonRoomCoverCache.ingestColumn(event.data.x, event.data.z, event.data.chunk);
-      }
+      perceptionGrid?.ingest(event.data);
+      dungeonRoomCoverCache?.ingestColumn(event.data.x, event.data.z, event.data.chunk);
       worldView.emit("loadChunk", event.data);
     } else {
       perceptionGrid?.remove(event.data.x, event.data.z);
@@ -1274,7 +1278,6 @@ function flushPendingWorld() {
   }
   pendingChunks.clear();
   refreshChunkLoadingGuards();
-  if (pendingBlockEntities) worldView.emit("blockEntities", pendingBlockEntities);
   for (const update of pendingBlockUpdates.splice(0)) {
     perceptionGrid?.update(update.pos, update.stateId);
     dungeonRoomCoverCache?.setBlockStateId(Math.floor(update.pos.x), Math.floor(update.pos.y), Math.floor(update.pos.z), update.stateId);
@@ -1302,6 +1305,16 @@ function flushPendingWorld() {
   renderInventoryHud();
   applyPosition(true);
   scheduleTrustedNpcAvatarRebalance("world-flush");
+}
+
+// A replacement column supersedes earlier edits queued before renderer startup.
+function queueInitialColumn(key, type, data) {
+  pendingChunks.set(key, { type, data });
+  for (let i = pendingBlockUpdates.length - 1; i >= 0; i--) {
+    const { x, z } = pendingBlockUpdates[i].pos;
+    if (Math.floor(x / 16) * 16 === data.x && Math.floor(z / 16) * 16 === data.z)
+      pendingBlockUpdates.splice(i, 1);
+  }
 }
 
 function publishFirstPersonEntity(force = false) {

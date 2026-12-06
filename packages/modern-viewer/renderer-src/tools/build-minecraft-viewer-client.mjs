@@ -172,8 +172,6 @@ const potionRenderAnchor = '  worldView.emit(isMove ? "entityMoved" : "entity",\
 if (clientSource.split(potionRenderAnchor).length !== 2)
   throw Error('1.20.6 药水实体的渲染入口已变化')
 const adaptedClient = clientSource
-  .replace('  for (const event of pendingChunks.values()) worldView.emit(event.type === "load" ? "loadChunk" : "unloadChunk", event.data);\n  pendingChunks.clear();\n  refreshChunkLoadingGuards();\n  if (pendingBlockEntities) worldView.emit("blockEntities", pendingBlockEntities);',
-    '  if (pendingBlockEntities) worldView.emit("blockEntities", pendingBlockEntities);\n  for (const event of pendingChunks.values()) worldView.emit(event.type === "load" ? "loadChunk" : "unloadChunk", event.data);\n  pendingChunks.clear();\n  refreshChunkLoadingGuards();')
   .replace('String(version || "1.21.1")', `String(version || "${version}")`)
   .replace('"/textures/1.21.1/entity/villager"', `"/textures/${version}/entity/villager"`)
   // The OBJ uses bottom-origin UVs (face V 0.72–0.88). Three must flip the
@@ -411,6 +409,16 @@ const browserBundle = await readFile(path.join(outputRoot, 'dist', 'modern-viewe
 assertMinimapArrowOrientation(browserBundle)
 const browserBundleSha256 = createHash('sha256').update(browserBundle).digest('hex')
 const mesherSha256 = createHash('sha256').update(await readFile(biomeWorker.outputFile)).digest('hex')
+// Existing overlays have their own provenance and audio manifests. Keep
+// their checksums synchronized without inventing a second source manifest.
+const assetsPath = path.join(outputRoot, 'viewer-assets.json')
+const assets = await readFile(assetsPath, 'utf8').then(JSON.parse).catch(error => {
+  if (error.code !== 'ENOENT') throw error
+})
+if (assets) {
+  if (assets.minecraftVersion !== version) throw Error('viewer-assets Minecraft version mismatch')
+  await writeFile(assetsPath, JSON.stringify({ ...assets, browserBundleSha256, mesherSha256 }, null, 2) + '\n')
+}
 await writeViewerPages(outputRoot)
 await writeFile(path.join(outputRoot, 'viewer-client.json'), `${JSON.stringify({
   minecraftVersion: version, clientJarSha256: sourceManifest.clientJarSha256,

@@ -15,6 +15,36 @@ export const SUBMAP_DEFAULT_HEIGHT = 504;
 export const SUBMAP_DEFAULT_SPAN = 64;
 export const SUBMAP_DEFAULT_FOV = 108;
 
+// A dimension type alone cannot identify a custom world. Never reuse
+// historical cells without both a real key and a connection-local revision.
+export function createSubmapSession() {
+  let scope = null;
+  return {
+    reset() { scope = null; },
+    bind(data) {
+      const { worldKey, worldRevision, dimension } = data ?? {};
+      const valid = typeof worldKey === 'string' && worldKey.trim() && worldKey.length <= 256 &&
+        Number.isSafeInteger(worldRevision) && worldRevision >= 0;
+      const previous = scope;
+      if (!valid) scope = null;
+      else if (worldKey !== scope?.worldKey || worldRevision !== scope?.worldRevision || dimension !== scope?.dimension)
+        scope = { worldKey, worldRevision, dimension, memory: { dimension, cells: new Map() } };
+      return !!previous && previous !== scope;
+    },
+    context() { return scope ?? {}; },
+  };
+}
+
+export function submapTileFov(tile, requested) {
+  const aspect = tile.width / tile.height;
+  const target = tile.vertical ? 90 : Math.min(112, Math.max(90, requested));
+  // Narrow portrait tiles may require >126 vertical degrees for a continuous
+  // horizontal sweep. Report actual angles instead of just the requested FOV.
+  const verticalFov = Math.max(requested, 90, 360 / Math.PI * Math.atan(Math.tan(target * Math.PI / 360) / aspect));
+  const horizontalFov = 360 / Math.PI * Math.atan(Math.tan(verticalFov * Math.PI / 360) * aspect);
+  return { horizontalFov, verticalFov };
+}
+
 export const CARDINALS = Object.freeze([
   { id: 'north', label: '北(-Z)', short: '北 -Z', dx: 0, dy: 0, dz: -1, up: [0, 1, 0], color: '#60efff' },
   { id: 'east', label: '东(+X)', short: '东 +X', dx: 1, dy: 0, dz: 0, up: [0, 1, 0], color: '#ffd166' },
@@ -482,7 +512,8 @@ function drawFacingAndGoalOnBev(ctx, bevSpec, project, player, hud) {
 function drawBevLegendStrip(ctx, bevSpec, coverage, stats) {
   const gridText = bevSpec.grid ? `网格${bevSpec.grid}m` : '无网格';
   const loadText = coverage?.missing?.length ? ' · 斜线未载' : '';
-  const legend = `${gridText} · 圈8/16/32m · ◆敌 ▲船 ■标 · 见${stats.top + stats.underCover}+沿${stats.frontier}${loadText}`;
+  const history = stats.memory ? `暗色旧迹${stats.memory} · ` : '';
+  const legend = `${history}${gridText} · 圈8/16/32m · ◆敌 ▲船 ■标 · 见${stats.top + stats.underCover}+沿${stats.frontier}${loadText}`;
   ctx.save();
   ctx.fillStyle = 'rgba(7,16,24,0.92)';
   ctx.fillRect(4, bevSpec.height - 29, bevSpec.width - 8, 23);
@@ -557,11 +588,12 @@ function drawSubmapHeader(ctx, layout, position, dimension, spec) {
   ctx.restore();
 }
 
+// Include only pixel centers inside this visible cell, never an adjacent hidden cell.
 function cellPixelRect(x, z, minX, minZ, scale, width, height) {
-  const left = Math.max(0, Math.floor((x - minX) * scale));
-  const top = Math.max(0, Math.floor((z - minZ) * scale));
-  const right = Math.min(width, Math.ceil((x + 1 - minX) * scale));
-  const bottom = Math.min(height, Math.ceil((z + 1 - minZ) * scale));
+  const left = Math.max(0, Math.ceil((x - minX) * scale - .5));
+  const top = Math.max(0, Math.ceil((z - minZ) * scale - .5));
+  const right = Math.min(width, Math.ceil((x + 1 - minX) * scale - .5));
+  const bottom = Math.min(height, Math.ceil((z + 1 - minZ) * scale - .5));
   if (right <= left || bottom <= top) return null;
   return [left, top, right - left, bottom - top];
 }
@@ -579,21 +611,6 @@ function surfaceVisibleFromEye(grid, eye, x, y, z) {
   return false;
 }
 
-function resolveSurfaceRayEye(grid, eye) {
-  // When swimming right at the waterline (eye inside water block with open air immediately above),
-  // shift the water-surface visibility ray just above the air/water interface so the ocean surface
-  // around the swimmer renders instead of failing y >= eye.y. Never raises through solid cover.
-  const ex = Math.floor(eye.x), ey = Math.floor(eye.y), ez = Math.floor(eye.z);
-  const eyeBlk = grid.block?.(ex, ey, ez);
-  if (eyeBlk?.name === 'water') {
-    const above = grid.block?.(ex, ey + 1, ez);
-    if (above && above.name !== 'water' && sightPassableBlock(above)) {
-      return { x: eye.x, y: ey + 1.05, z: eye.z };
-    }
-  }
-  return eye;
-}
-
 function rememberBevCell(memory, dimension, x, z, color, kind) {
   if (!memory?.cells) return;
   if (memory.dimension !== dimension) {
@@ -609,6 +626,7 @@ function rememberBevCell(memory, dimension, x, z, color, kind) {
 }
 
 function drawBevBackgroundAndMemory(ctx, spec, memory, dimension) {
+  const drawn = new Set();
   ctx.fillStyle = '#101923';
   ctx.fillRect(0, 0, spec.width, spec.height);
   // Very subtle blind-zone hatch so unobserved space never looks like deep ocean water.
@@ -623,10 +641,10 @@ function drawBevBackgroundAndMemory(ctx, spec, memory, dimension) {
   }
   ctx.restore();
 
-  if (!memory?.cells || memory.dimension !== (dimension ?? null) || memory.cells.size === 0) return 0;
+  if (!memory?.cells || memory.dimension !== (dimension ?? null) || memory.cells.size === 0) return drawn;
   const { minX, maxX, minZ, maxZ } = spec.bounds;
   const scale = spec.width / spec.span;
-  let drawn = 0;
+
   ctx.save();
   for (const cell of memory.cells.values()) {
     if (cell.x + 1 < minX || cell.x > maxX || cell.z + 1 < minZ || cell.z > maxZ) continue;
@@ -636,7 +654,7 @@ function drawBevBackgroundAndMemory(ctx, spec, memory, dimension) {
     ctx.fillRect(rect[0], rect[1], rect[2], rect[3]);
     ctx.fillStyle = 'rgba(16, 25, 35, 0.56)';
     ctx.fillRect(rect[0], rect[1], rect[2], rect[3]);
-    drawn++;
+    drawn.add(`${cell.x},${cell.z}`);
   }
   ctx.restore();
   return drawn;
@@ -650,7 +668,7 @@ function drawBevBackgroundAndMemory(ctx, spec, memory, dimension) {
 export function drawSeenSurface(ctx, source, spec, grid, eye, details = null) {
   const { minX, maxX, minZ, maxZ } = spec.bounds;
   const scale = spec.width / spec.span;
-  const rayEye = resolveSurfaceRayEye(grid, eye);
+  const rayEye = eye;
   const maxRadius = Math.min(36, Math.max(32, spec.span * 0.5));
   const seenSet = details?.seenSet ?? null;
   const underCoverCells = details ? [] : null;
@@ -665,7 +683,24 @@ export function drawSeenSurface(ctx, source, spec, grid, eye, details = null) {
   for (let x = Math.floor(Math.max(minX, eye.x - maxRadius)); x < Math.min(maxX, eye.x + maxRadius); x++) {
     for (let z = Math.floor(Math.max(minZ, eye.z - maxRadius)); z < Math.min(maxZ, eye.z + maxRadius); z++) {
       if (Math.hypot(x + 0.5 - eye.x, z + 0.5 - eye.z) > maxRadius) continue;
+      if (details?.missing?.has(`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`)) continue;
       const y = grid.top(x, z);
+      // A swimmer can see the water interface from below. Draw its known
+      // color only, never raise the eye above a bank or sample the overhead
+      // image through water from below.
+      if (finite(y) && y >= eye.y && y - eye.y <= 1 && grid.block?.(x, Math.floor(y - .01), z)?.name === 'water'
+        && surfaceVisibleFromEye(grid, eye, x, y, z)) {
+        const rect = cellPixelRect(x, z, minX, minZ, scale, spec.width, spec.height);
+        if (rect) {
+          const color = blockMapColor('water');
+          ctx.fillStyle = color;
+          ctx.fillRect(...rect);
+          seenSet?.add(`${x},${z}`);
+          if (details?.memory) rememberBevCell(details.memory, details.dimension, x, z, color, 'surface');
+          count++;
+        }
+        continue;
+      }
       if (finite(y) && y < rayEye.y) {
         if (!surfaceVisibleFromEye(grid, rayEye, x, y, z)) continue;
         const rect = cellPixelRect(x, z, minX, minZ, scale, spec.width, spec.height);
@@ -740,11 +775,11 @@ export function drawSeenSurface(ctx, source, spec, grid, eye, details = null) {
  * walls, buildings, tree trunks) whose FRONT side-face is directly visible from the eye.
  * Never reveals hidden rooftops or rooms behind walls; occluded space stays dark.
  */
-export function drawVisibleFrontiers(ctx, spec, grid, eye, seenSet = new Set(), { memory = null, dimension = null } = {}) {
+export function drawVisibleFrontiers(ctx, spec, grid, eye, seenSet = new Set(), { memory = null, dimension = null, missing = null } = {}) {
   if (!grid || typeof grid.block !== 'function') return 0;
   const { minX, maxX, minZ, maxZ } = spec.bounds;
   const scale = spec.width / spec.span;
-  const rayEye = resolveSurfaceRayEye(grid, eye);
+  const rayEye = eye;
   const maxRadius = Math.min(36, Math.max(32, spec.span * 0.5));
   const sampleYs = [Math.floor(rayEye.y) + 0.35, Math.floor(rayEye.y) - 0.55, Math.floor(rayEye.y) + 1.45];
   let count = 0;
@@ -752,7 +787,7 @@ export function drawVisibleFrontiers(ctx, spec, grid, eye, seenSet = new Set(), 
   ctx.save();
   for (let x = Math.floor(Math.max(minX, eye.x - maxRadius)); x < Math.min(maxX, eye.x + maxRadius); x++) {
     for (let z = Math.floor(Math.max(minZ, eye.z - maxRadius)); z < Math.min(maxZ, eye.z + maxRadius); z++) {
-      if (seenSet.has(`${x},${z}`)) continue;
+      if (seenSet.has(`${x},${z}`) || missing?.has(`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`)) continue;
       const dx = x + 0.5 - eye.x;
       const dz = z + 0.5 - eye.z;
       const dist = Math.hypot(dx, dz);
@@ -788,6 +823,7 @@ export function drawVisibleFrontiers(ctx, spec, grid, eye, seenSet = new Set(), 
       } else {
         ctx.fillRect(rect[0], dz > 0 ? rect[1] : rect[1] + rect[3] - 1, rect[2], 1);
       }
+      seenSet.add(`${x},${z}`);
       rememberBevCell(memory, dimension, x, z, color, 'frontier');
       count++;
     }
@@ -805,13 +841,25 @@ export function drawVisibleFrontiers(ctx, spec, grid, eye, seenSet = new Set(), 
  *
  * Strictly read-only: restores world camera, origin, fog, culling, and entities in finally.
  */
-export function captureSubmap(world, input, { position, dimension, grid, memory = null, selfId, width = SUBMAP_DEFAULT_WIDTH, height = SUBMAP_DEFAULT_HEIGHT, document }) {
+export function captureSubmap(world, input, { position, dimension, worldKey, worldRevision, grid, memory = null, selfId, width = SUBMAP_DEFAULT_WIDTH, height = SUBMAP_DEFAULT_HEIGHT, document }) {
   if (!world?.renderer || !world.sceneOrigin || !world.cameraWorldPos || !world.render || !position) {
     throw new Error('submap renderer unavailable');
   }
-  const spec = submapSpec(input, position, width, height);
+  const hud = input?.hud;
+  if ((hud?.worldKey != null || hud?.worldRevision != null) &&
+      (!worldKey || !Number.isSafeInteger(worldRevision) || hud.worldKey !== worldKey || hud.worldRevision !== worldRevision)) {
+    throw new Error('submap world changed or unavailable; request a fresh capture');
+  }
+  const at = hud?.sampledAtPosition;
+  const stale = at != null && (!Array.isArray(at) || at.length !== 3 || !at.every(finite) ||
+    Math.hypot(at[0]-position.x, at[1]-position.y, at[2]-position.z) > 2);
+  const spec = submapSpec(stale ? { ...input, hud: undefined, markers: [] } : input, position, width, height);
   const eyePoint = { x: position.x, y: position.y + spec.eyeHeight, z: position.z };
   if (!clearSight(grid, eyePoint, eyePoint)) throw new Error('submap eye blocked or unloaded');
+  // Commit newly seen cells only after all six views and image encoding
+  // succeed. A failed capture must not become a remembered observation.
+  const historyTarget = memory;
+  if (memory?.cells) memory = { dimension: memory.dimension, cells: new Map(memory.cells) };
   const { layout, bevSpec } = spec;
   const coverage = overviewCoverage(bevSpec.bounds, world.finishedChunks);
   if (!coverage.meshed) throw new Error('submap has no meshed terrain in requested bounds');
@@ -872,12 +920,15 @@ export function captureSubmap(world, input, { position, dimension, grid, memory 
     if (world.scene) world.scene.fog = null;
     world.render();
 
-    const memoryCells = drawBevBackgroundAndMemory(bevCtx, bevSpec, memory, dimension);
-    const surfaceDetails = { preserveBackground: true, seenSet: new Set(), underCoverCount: 0, memory, dimension };
+    const history = drawBevBackgroundAndMemory(bevCtx, bevSpec, memory, dimension);
+    const missing = new Set(coverage.missing.map(([x,z]) => `${x},${z}`));
+    const surfaceDetails = { missing, preserveBackground: true, seenSet: new Set(), underCoverCount: 0, memory, dimension };
     const seenTopCells = drawSeenSurface(bevCtx, world.renderer.domElement, bevSpec, grid, eyePoint, surfaceDetails);
     const seenUnderCoverCells = surfaceDetails.underCoverCount;
-    const seenFrontierCells = drawVisibleFrontiers(bevCtx, bevSpec, grid, eyePoint, surfaceDetails.seenSet, { memory, dimension });
+    const seenFrontierCells = drawVisibleFrontiers(bevCtx, bevSpec, grid, eyePoint, surfaceDetails.seenSet, { memory, dimension, missing });
 
+    for (const key of surfaceDetails.seenSet) history.delete(key);
+    const memoryCells = history.size;
     const project = (pt) => overviewProject(pt, bevView.camera, origin, layout.bev.width, layout.bev.height);
     const pins = bevSpec.markers.map((pin, i) => overviewMarker(pin, i, project));
     const playerAt = [position.x, position.y, position.z];
@@ -888,29 +939,33 @@ export function captureSubmap(world, input, { position, dimension, grid, memory 
     const labels = annotateOverview(bevCtx, bevSpec, project, coverage, pins, player, dimension, 'overview');
     drawFacingAndGoalOnBev(bevCtx, bevSpec, project, player, spec.hud);
     const reserved = player.inFrame ? [{ x: player.pixel[0] + 6, y: player.pixel[1] - 14, w: 145, h: 26 }] : [];
-    drawObservedEntitiesOnBev(bevCtx, bevSpec, project, spec.hud.entities, reserved);
-    drawBevLegendStrip(bevCtx, bevSpec, coverage, { top: seenTopCells, underCover: seenUnderCoverCells, frontier: seenFrontierCells });
+    // The host supplies observed entities only. A newly closed door or unloaded
+    // chunk since that sample must not turn their markers into through-wall sight.
+    const visibleEntities = spec.hud.entities.filter(({at:[x,y,z],kind}) =>
+      !missing.has(`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`) &&
+      (kind === 'boat' ? [.25,.5] : [.25,.8,1.4]).some(dy => clearSight(grid,eyePoint,{x,y:y+dy,z})));
+    drawObservedEntitiesOnBev(bevCtx, bevSpec, project, visibleEntities, reserved);
+    drawBevLegendStrip(bevCtx, bevSpec, coverage, { top: seenTopCells, underCover: seenUnderCoverCells, frontier: seenFrontierCells, memory: memoryCells });
     ctx.drawImage(bevLayer, layout.bev.x, layout.bev.y);
 
     // 2) Right 3x2 wide-FOV fixed-cardinal perspective panels (keep nearby mobs/players/boats visible; hide only self)
     for (const [obj, visible] of visibility) if (!own.has(obj)) obj.visible = visible;
     activeOrthoCamera = null;
+    if (world.scene) world.scene.fog = old.fog;
     const eye = [position.x, position.y + spec.eyeHeight, position.z];
     const pitchRad = (spec.pitchDeg * Math.PI) / 180;
     const lookDist = 16;
     const lookDy = Math.tan(pitchRad) * lookDist;
     origin.update(...eye);
 
-    let effectiveHorizontalFov = spec.fov;
+    const cardinals = [];
     for (const tile of layout.tiles) {
       // Wide horizontal coverage so adjacent N/E/S/W faces overlap generously across NE/SE/SW/NW diagonals.
       const aspect = tile.width / tile.height;
-      const targetHorizDeg = tile.vertical ? 90 : Math.min(112, Math.max(90, spec.fov));
-      const minVertForHoriz = (360 * Math.atan(Math.tan((targetHorizDeg * Math.PI) / 360) / aspect)) / Math.PI;
-      const tileFov = Math.min(tile.vertical ? 122 : 126, Math.max(spec.fov, 90, minVertForHoriz));
-      if (!tile.vertical) {
-        effectiveHorizontalFov = Math.round((360 * Math.atan(Math.tan((tileFov * Math.PI) / 360) * aspect)) / Math.PI);
-      }
+      const angles = submapTileFov(tile, spec.fov);
+      const tileFov = angles.verticalFov;
+      cardinals.push({ id: tile.id, label: tile.label, ...angles,
+        viewport: { x: tile.x, y: tile.y, width: tile.width, height: tile.height } });
       const cam = new PerspectiveCamera(tileFov, aspect, 0.01, 180);
       cam.userData = { ...(cam.userData ?? {}), offscreenTerrain: true };
       cam.position.set(origin.toSceneX(eye[0]), origin.toSceneY(eye[1]), origin.toSceneZ(eye[2]));
@@ -958,7 +1013,8 @@ export function captureSubmap(world, input, { position, dimension, grid, memory 
       height: spec.height,
       span: spec.span,
       fov: spec.fov,
-      effectiveHorizontalFov,
+      effectiveHorizontalFov: Math.round(Math.min(...cardinals.filter(t => !['up', 'down'].includes(t.id)).map(t => t.horizontalFov))),
+      ...(worldKey && Number.isSafeInteger(worldRevision) ? { worldKey, worldRevision } : {}),
       grid: bevSpec.grid,
       north: '-Z',
       right: '+X',
@@ -966,11 +1022,13 @@ export function captureSubmap(world, input, { position, dimension, grid, memory 
       coverage: { meshed: coverage.meshed, total: coverage.total },
       player: { at: playerAt, pixel: [player.pixel[0] + layout.bev.x, player.pixel[1] + layout.bev.y], inFrame: player.inFrame },
       facingCardinal,
-      cardinals: layout.tiles.map((t) => ({ id: t.id, label: t.label, viewport: { x: t.x, y: t.y, width: t.width, height: t.height } })),
+      cardinals,
       labels,
       source: 'client-loaded-world',
       layers: 'seen-top-surfaces-and-eye-views',
       eye,
+      ...(stale ? { hudRejected: 'position' } : {}),
+      observedEntityMarkers: visibleEntities.length,
       seenTopCells,
       seenUnderCoverCells,
       seenFrontierCells,
@@ -989,5 +1047,7 @@ export function captureSubmap(world, input, { position, dimension, grid, memory 
     world.render();
   }
 
-  return { png: canvas.toDataURL('image/png'), metadata };
+  const png = canvas.toDataURL('image/png');
+  if (historyTarget?.cells) Object.assign(historyTarget, memory);
+  return { png, metadata };
 }
