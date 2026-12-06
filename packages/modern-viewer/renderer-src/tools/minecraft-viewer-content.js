@@ -125,7 +125,10 @@ let cortiContentStatsAt = -Infinity;
 function cortiAnimateNativeContent(now) {
   if(cortiContentDisposed)return;
   if(cortiYsmRenderGuard?.world!==globalThis.world){cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=installPaperYsmRenderGuard(globalThis.world,cortiYsmPlayers);}
-  if(!document.hidden){cortiNativeParticles.tick(now);cortiMapPhotos.tick();cortiTextDisplays.tick();cortiYsmPlayers.tick(now);cortiUpdateHeldMap();}
+  if(!document.hidden){cortiNativeParticles.tick(now);cortiMapPhotos.tick();cortiTextDisplays.tick();cortiUpdateHeldMap();}
+  // A captured background tab still needs actor frames. The RAF timestamp can
+  // precede a relay update already delivered before this callback runs.
+  cortiYsmPlayers.tick(performance.now());
   if(!document.hidden && now-appearanceUiAt>=500){appearanceUiAt=now;updateAppearanceUi();}
   // Keep nested diagnostics and DOM writes off the animation's frame budget.
   if(now-cortiContentStatsAt<250){requestAnimationFrame(cortiAnimateNativeContent);return;}

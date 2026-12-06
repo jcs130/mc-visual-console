@@ -289,3 +289,21 @@ test('a hidden capture keeps sampling and never rebinds an in-flight or cached c
   await pending;
   assert.equal(ctx.currentCortiPerformance(),null);
 });
+
+test('background capture advances the actor using the sample clock even when RAF is late', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('../tools/minecraft-viewer-content.js',import.meta.url),'utf8');
+  const frame = source.slice(source.indexOf('function cortiAnimateNativeContent(now)'),source.indexOf('  // Keep nested diagnostics'));
+  for (const hidden of [true,false]) {
+    const times=[], noop=()=>{};
+    runInNewContext(frame+'}\ncortiAnimateNativeContent(100)',{
+      cortiContentDisposed:false,document:{hidden},performance:{now:()=>210},
+      cortiYsmRenderGuard:{world:undefined},cortiYsmPlayers:{tick:t=>times.push(t)},
+      cortiNativeParticles:{tick:noop},cortiMapPhotos:{tick:noop},cortiTextDisplays:{tick:noop},
+      cortiUpdateHeldMap:noop,appearanceUiAt:100,
+    });
+    assert.deepEqual(times,[210]);
+    assert.equal(resolveYsmPerformanceState({updatedAt:205,speaking:true},times[0]).speaking,true);
+  }
+});
