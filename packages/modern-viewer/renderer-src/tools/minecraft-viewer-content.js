@@ -20,7 +20,19 @@ let cortiContentEpoch = null;
 let cortiContentDisposed = false;
 let cortiContentError = null;
 const cortiAppearances=new Map();
+function ownPerformanceUuid() {
+  const entity=resolveOwnAvatarEntity();
+  return entity?.isSelf===true && typeof entity.uuid==='string' ? entity.uuid.toLowerCase() : null;
+}
 let cortiPerformanceState=null;
+function bindCortiPerformance(data, owner) {
+  const sample=normalizeYsmPerformanceSample(data,performance.now(),Date.now());
+  cortiPerformanceState=sample && owner && owner===ownPerformanceUuid() ? {owner,sample} : null;
+}
+function currentCortiPerformance() {
+  if (cortiPerformanceState?.owner!==ownPerformanceUuid()) cortiPerformanceState=null;
+  return cortiPerformanceState?.sample ?? null;
+}
 let cortiPerformanceTimer=null;
 let cortiPerformanceRequest=null;
 const cortiYsmPlayers=new PaperYsmPlayers({
@@ -28,8 +40,8 @@ const cortiYsmPlayers=new PaperYsmPlayers({
   entity:id=>entityCache.get(String(id))??(pendingAvatarState?.entity?.id===id?pendingAvatarState.entity:null),
   rendered:id=>globalThis.world?.entities?.entities?.[String(id)],
   presentation:()=>activeScenePolicy,
-  performance:()=>cortiPerformanceState,
-  ownerUuid:()=>{const entity=resolveOwnAvatarEntity();return entity?.isSelf===true?entity.uuid:null;},
+  performance:currentCortiPerformance,
+  ownerUuid:ownPerformanceUuid,
 });
 function clearCortiPerformance() {
   cortiPerformanceState=null;
@@ -143,9 +155,11 @@ if (typeof isObsOverlay === 'undefined' || !isObsOverlay) requestAnimationFrame(
 if ((typeof isObsOverlay === 'undefined' || !isObsOverlay) && (typeof isPhotoView === 'undefined' || !isPhotoView)) {
   const pollPerformance = async () => {
     if (cortiContentDisposed) return;
-    let nextDelay = 350;
-    if (document.hidden) {
-      nextDelay = 1000;
+    // A background capture can still be live. Keep samples fresh at reduced frequency.
+    let nextDelay = document.hidden ? 700 : 350;
+    const owner = ownPerformanceUuid();
+    if (!owner) {
+      cortiPerformanceState = null;
     } else {
       const request = new AbortController();
       cortiPerformanceRequest = request;
@@ -155,8 +169,8 @@ if ((typeof isObsOverlay === 'undefined' || !isObsOverlay) && (typeof isPhotoVie
         });
         const data = res.ok ? await res.json() : null;
         if (!request.signal.aborted) {
-          cortiPerformanceState = normalizeYsmPerformanceSample(data, performance.now(), Date.now());
-          if (!cortiPerformanceState) nextDelay = 10_000;
+          bindCortiPerformance(data,owner);
+          if (!data?.available) nextDelay = 10_000;
         }
       } catch {
         if (!request.signal.aborted) {
@@ -171,5 +185,5 @@ if ((typeof isObsOverlay === 'undefined' || !isObsOverlay) && (typeof isPhotoVie
   };
   void pollPerformance();
 }
-window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),setPerformance:value=>{cortiPerformanceState=normalizeYsmPerformanceSample(value && {...value,available:true},performance.now(),Date.now());},stats:()=>({ysm:cortiYsmPlayers.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
+window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),setPerformance:value=>{bindCortiPerformance(value && {...value,available:true},ownPerformanceUuid());},stats:()=>({ysm:cortiYsmPlayers.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
 window.addEventListener('pagehide',()=>{cortiContentDisposed=true;clearCortiPerformance();clearTimeout(cortiPerformanceTimer);cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=null;appearanceUi.dispose();cortiYsmPlayers.clear();cortiNativeParticles.dispose();cortiMapPhotos.dispose();cortiTextDisplays.dispose();cortiContentStatus.remove();cortiHeldMapPreview.dispose();},{once:true});

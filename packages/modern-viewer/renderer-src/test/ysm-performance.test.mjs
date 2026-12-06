@@ -262,3 +262,30 @@ test('tracked owner alone receives performance and a reused entity ID cannot inh
   assert.equal(frames.has(owner), false);
   assert.equal(frames.get(guest).performance, null);
 });
+
+test('a hidden capture keeps sampling and never rebinds an in-flight or cached cue to another owner', async () => {
+  const { readFile } = await import('node:fs/promises');
+  const { runInNewContext } = await import('node:vm');
+  const source = await readFile(new URL('../tools/minecraft-viewer-content.js',import.meta.url),'utf8');
+  let owner='A', next, release, count=0;
+  const ctx={
+    resolveOwnAvatarEntity:()=>({isSelf:true,uuid:owner}),
+    normalizeYsmPerformanceSample,performance,Date,AbortController,AbortSignal,
+    document:{hidden:true},cortiContentDisposed:false,
+    setTimeout:(cb)=>{next=cb;},
+    fetch:async()=>{count++;return {ok:true,json:async()=>({available:true,speaking:true})};},
+  };
+  runInNewContext(source.slice(source.indexOf('function ownPerformanceUuid'),source.indexOf('const cortiYsmPlayers='))+
+    source.slice(source.indexOf('if ((typeof isObsOverlay'),source.indexOf('window.cortiViewerContent=')),ctx);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(count,1);
+  assert.equal(ctx.currentCortiPerformance().speaking,true);
+  owner='B';
+  assert.equal(ctx.currentCortiPerformance(),null);
+  ctx.fetch=()=>new Promise(resolve=>{release=resolve;});
+  const pending=next();
+  owner='A';
+  release({ok:true,json:async()=>({available:true,speaking:true})});
+  await pending;
+  assert.equal(ctx.currentCortiPerformance(),null);
+});
