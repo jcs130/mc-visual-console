@@ -220,7 +220,7 @@ function cortiInstallWorldSound(socket) {
       && svcBrowserSupport && hasGesture && context?.state === 'running' && volumes.master && volumes.svcVoice);
     if (svcSubscribed === next) return;
     svcSubscribed = next;
-    if (connected) socket.emit('svcVoiceSubscribe', next);
+    if (connected) socket.emit('svcVoiceSubscribe', next, 1);
     if (!next) svcPlayback?.reset();
   };
   const audioContextChanged = () => { syncSvcSubscription(); update(); };
@@ -790,6 +790,10 @@ function cortiInstallWorldSound(socket) {
   });
   on('svcVoiceReset', () => svcPlayback?.reset());
   on('svcVoice', packet => { if (svcSubscribed) svcPlayback?.packet(packet); });
+  on('svcVoiceDrain', (stream, acknowledge) => {
+    if (!svcPlayback || typeof acknowledge !== 'function') return;
+    void svcPlayback.drainSelf(stream).then(() => acknowledge({ stream }), () => {});
+  });
   on('disconnect', () => { connected = false; if (svcAvailable !== null) svcAvailable = false; reset(); update(); });
   on('connect', () => { connected = true; reset(); update(); });
   const gesture = () => { hasGesture = true; void resume(); };

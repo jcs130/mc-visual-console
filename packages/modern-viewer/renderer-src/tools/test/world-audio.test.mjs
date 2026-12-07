@@ -33,7 +33,7 @@ class Events {
   constructor() { this.handlers = new Map(); this.dataset = {}; }
   addEventListener(name, fn) { const list = this.handlers.get(name) || []; list.push(fn); this.handlers.set(name, list); }
   removeEventListener(name, fn) { this.handlers.set(name, (this.handlers.get(name) || []).filter(value => value !== fn)); }
-  emit(name, value) { for (const fn of this.handlers.get(name) || []) fn(value); }
+  emit(name, ...args) { for (const fn of this.handlers.get(name) || []) fn(...args); }
   setAttribute() {}
   append(...children) { this.children ??= []; this.children.push(...children); }
   remove() { this.removed = true; }
@@ -174,6 +174,37 @@ test('SVC control identifies unsupported browsers without subscribing or affecti
   await view.unlock();
   assert.deepEqual(subscriptions, []);
   assert.equal(view.api.state().unlocked, true);
+  view.close();
+});
+test('SVC drain acknowledges only after the last scheduled owner audio has ended', async () => {
+  const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': 'on',
+    'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
+  let protocol;
+  view.socket.on('svcVoiceSubscribe', (_, version) => { protocol = version; });
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  await view.unlock();
+  assert.equal(protocol, 1);
+  const owner = { stream: 4, sequence: 1, self: true, opus: Uint8Array.of(1).buffer };
+  view.socket.emit('svcVoice', owner);
+  view.socket.emit('svcVoice', { ...owner, self: false });
+  assert.equal(view.starts.length, 2);
+  const receipts = [];
+  view.socket.emit('svcVoiceDrain', 4, row => receipts.push(row.stream));
+  await view.ready();
+  assert.deepEqual(receipts, []);
+  view.starts[0].onended();
+  await view.ready();
+  assert.deepEqual(receipts, [4]);
+  assert.equal(view.starts[1].stopped, undefined);
+  view.socket.emit('svcVoice', { ...owner, sequence: 2 });
+  assert.equal(view.starts.length, 2, 'a late packet cannot resurrect drained audio');
+  view.socket.emit('svcVoice', { ...owner, stream: 5 });
+  view.socket.emit('svcVoiceDrain', 5, row => receipts.push(row.stream));
+  view.socket.emit('svcVoiceReset');
+  await view.ready();
+  assert.equal(view.starts[2].stopped, true);
+  assert.deepEqual(receipts, [4, 5]);
   view.close();
 });
 test('audio waits for a browser gesture and preserves vanilla high pitch and zero volume', async () => {

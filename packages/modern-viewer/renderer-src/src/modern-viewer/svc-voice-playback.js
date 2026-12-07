@@ -33,6 +33,7 @@ export function createSvcVoicePlayback({
     streams.delete(key);
     if (stream.decoder.state !== 'closed') stream.decoder.close();
     if (stop) stopSources(stream);
+    stream.resolveDrained?.();
   };
   const prune = () => {
     for (const [key, stream] of streams)
@@ -85,6 +86,26 @@ export function createSvcVoicePlayback({
       if (oldest !== undefined) seen.delete(oldest);
     }
   };
+  const finish = (key, stream) => {
+    if (stream.ended) return;
+    stream.ended = true;
+    // The decoder may still produce frames. Acknowledge only once its
+    // scheduled audio has ended or the audio graph has been stopped.
+    void stream.decoder.flush().then(() => {
+      stream.flushed = true;
+      if (!stream.sources.size) closeStream(key, stream, false);
+    }, () => closeStream(key, stream, true));
+  };
+  const drainSelf = async (id) => {
+    if (!Number.isSafeInteger(id) || id < 1) throw Error('Invalid SVC stream');
+    const key = `self:${id}`;
+    const stream = streams.get(key);
+    remember(key, seen.get(key)?.sequence ?? -1, true);
+    if (!stream) return;
+    stream.drained ??= new Promise(resolve => { stream.resolveDrained = resolve; });
+    finish(key, stream);
+    await stream.drained;
+  };
   const packet = raw => {
     if (!support || context()?.state !== 'running' || typeof raw?.self !== 'boolean'
       || !Number.isSafeInteger(raw.stream) || raw.stream < 0
@@ -127,13 +148,7 @@ export function createSvcVoicePlayback({
         stream.clock += 20_000;
       } catch { dropped++; closeStream(key, stream, true); return; }
     }
-    if (raw.ended !== true) return;
-    stream.ended = true;
-    // Flush the last decoded audio; scheduled nodes stay alive until playout.
-    void stream.decoder.flush().then(() => {
-      stream.flushed = true;
-      if (!stream.sources.size) closeStream(key, stream, false);
-    }, () => closeStream(key, stream, true));
+    if (raw.ended === true) finish(key, stream);
   };
   const supported = async () => {
     if (!support) return false;
@@ -141,6 +156,6 @@ export function createSvcVoicePlayback({
     try { return (await Decoder.isConfigSupported(codec)).supported === true; }
     catch { return false; }
   };
-  return { packet, reset, prune, supported,
+  return { packet, drainSelf, reset, prune, supported,
     stats: () => ({ streams: streams.size, scheduled: { ...scheduled }, dropped }) };
 }
