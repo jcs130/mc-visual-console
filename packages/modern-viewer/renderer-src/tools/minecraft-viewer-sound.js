@@ -105,6 +105,18 @@ function cortiAudioStatus(snapshot) {
   return [effects, source, music, foreground, snapshot.musicSource === 'custom' ? snapshot.catalogError : null].filter(Boolean).join(' · ');
 }
 
+function cortiSvcInitiallyEnabled() {
+  try {
+    const saved = localStorage.getItem('mc-viewer-svc-voice');
+    if (saved !== null) return saved === 'on';
+    const { parent, top, location } = window;
+    if (parent === window || parent !== top || location.protocol !== 'http:' || location.hostname !== '127.0.0.1') return false;
+    // The local broadcast shell is the only default-on surface. The decision
+    // does not write a preference, so ordinary Viewer tabs retain their default.
+    return parent.location.origin === location.origin && parent.location.pathname === '/live/';
+  } catch { return false; }
+}
+
 function cortiInstallWorldSound(socket) {
   const button = document.getElementById('corti-sound-toggle');
   const musicButton = document.getElementById('corti-music-toggle');
@@ -150,7 +162,7 @@ function cortiInstallWorldSound(socket) {
   const savedMusic = loadPreference('corti-viewer-music', null);
   let enabled = savedEffects !== 'off';
   let musicEnabled = savedMusic !== 'off';
-  let svcEnabled = loadPreference('mc-viewer-svc-voice', 'off') === 'on';
+  let svcEnabled = cortiSvcInitiallyEnabled();
   let svcAvailable = null;
   let svcBrowserSupport = null;
   let svcSubscribed = false;

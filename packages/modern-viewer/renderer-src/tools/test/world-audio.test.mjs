@@ -57,6 +57,12 @@ function fixture(options = {}) {
   const socket = new Events(); socket.connected = true;
   socket.on = socket.addEventListener; socket.off = socket.removeEventListener;
   const window = new Events(); window.dispatchEvent = () => {};
+  if (options.audioFrame) {
+    window.location = new URL(options.audioFrame.location);
+    window.parent = { location: new URL(options.audioFrame.parent) };
+    window.top = options.audioFrame.nested ? {} : window.parent;
+  }
+
   const node = () => ({ gain: { value: 1 }, connect(other) { this.destination = other; return other; }, disconnect() {} });
   class AudioContext {
     constructor() { this.state = 'suspended'; this.destination = {}; this.listener = Object.fromEntries([
@@ -171,6 +177,29 @@ test('SVC restoration leaves default and explicitly disabled nearby voice off', 
     await view.unlock();
     assert.deepEqual(subscriptions, []);
     assert.equal(view.api.state().svcVoice.enabled, false);
+    view.close();
+  }
+});
+test('only the outermost local broadcast frame enables SVC without a saved preference', async () => {
+  const live = { location: 'http://127.0.0.1:7793/third/', parent: 'http://127.0.0.1:7793/live/' };
+  for (const [frame, manual, expected] of [
+    [live, undefined, true],
+    [live, 'off', false],
+    [{ ...live, nested: true }, undefined, false],
+    [{ ...live, parent: 'http://127.0.0.1:7793/other/' }, undefined, false],
+    [{ ...live, parent: 'http://127.0.0.1:7800/live/' }, undefined, false],
+    [{ location: 'https://viewer.test/third/', parent: 'https://viewer.test/live/' }, undefined, false],
+  ]) {
+    const view = fixture({ svc: true, audioFrame: frame, storage: {
+      'mc-viewer-svc-voice': manual, 'corti-viewer-music': 'off', 'corti-viewer-sound': 'off',
+    } });
+    const subscriptions = [];
+    view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+    view.socket.emit('svcVoiceAvailable', true);
+    await view.ready();
+    assert.equal(view.api.state().svcVoice.enabled, expected);
+    assert.deepEqual(subscriptions, expected ? [true] : []);
+    assert.equal(view.storage.get('mc-viewer-svc-voice'), manual);
     view.close();
   }
 });
