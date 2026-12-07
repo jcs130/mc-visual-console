@@ -217,7 +217,7 @@ function cortiInstallWorldSound(socket) {
   }) : null;
   const syncSvcSubscription = () => {
     const next = Boolean(!disposed && connected && svcAvailable && svcEnabled
-      && svcBrowserSupport && hasGesture && context?.state === 'running' && volumes.master && volumes.svcVoice);
+      && svcBrowserSupport && context?.state === 'running' && volumes.master && volumes.svcVoice);
     if (svcSubscribed === next) return;
     svcSubscribed = next;
     if (connected) socket.emit('svcVoiceSubscribe', next, 1);
@@ -302,7 +302,7 @@ function cortiInstallWorldSound(socket) {
       const label = svcBrowserSupport === false ? '浏览器不支持'
         : !connected || !svcAvailable ? '未连接'
           : svcBrowserSupport === null ? '检测中'
-            : !svcEnabled ? '关闭' : !snapshot.unlocked || !hasGesture ? '点击开启'
+            : !svcEnabled ? '关闭' : !snapshot.unlocked ? '点击开启'
               : !volumes.master || !volumes.svcVoice ? '静音' : '开启';
       svcButton.textContent = `附近语音 ${label}`;
       svcButton.title = svcBrowserSupport === false ? '附近语音需要支持 Opus 解码的浏览器及 HTTPS 或本机页面' : '';
@@ -457,7 +457,7 @@ function cortiInstallWorldSound(socket) {
   };
   const resume = async ({ restorePreference = false } = {}) => {
     if (disposed || !AudioContextClass || (!hasGesture && !restorePreference)
-      || (!enabled && !musicEnabled && (!svcEnabled || !hasGesture))) return;
+      || (!enabled && !musicEnabled && !svcEnabled)) return;
     try {
       if (!context) {
         context = new AudioContextClass();
@@ -470,6 +470,15 @@ function cortiInstallWorldSound(socket) {
       if (musicEnabled && nextMusicAt === Infinity) scheduleMusic(true);
     } catch { lastAudioError = '浏览器未允许声音，请点击音频按钮'; }
     audioContextChanged();
+  };
+  let svcRestoreAttempted = false;
+  const restoreSvcPreference = () => {
+    if (svcRestoreAttempted || !connected || !svcAvailable || !svcBrowserSupport || !svcEnabled
+      || !volumes.master || !volumes.svcVoice || context?.state === 'running') return;
+    // A saved opt-in can request a resume. Playback still waits for the browser
+    // to put the AudioContext into its running state.
+    svcRestoreAttempted = true;
+    void resume({ restorePreference: true });
   };
   const validPosition = value => value && ['x', 'y', 'z'].every(key => Number.isFinite(value[key]));
   const serverKey = event => `${event.name}|${event.entityId ?? ''}`;
@@ -784,8 +793,10 @@ function cortiInstallWorldSound(socket) {
     if (available && svcBrowserSupport === null) void (svcPlayback?.supported() ?? Promise.resolve(false)).then(supported => {
       if (disposed) return;
       svcBrowserSupport = supported && Boolean(AudioContextClass);
+      restoreSvcPreference();
       audioContextChanged();
     });
+    else restoreSvcPreference();
     audioContextChanged();
   });
   on('svcVoiceReset', () => svcPlayback?.reset());
@@ -833,7 +844,7 @@ function cortiInstallWorldSound(socket) {
   };
   const toggleSvcVoice = () => {
     if (disposed) return;
-    if (svcEnabled && (hasGesture && context?.state === 'running' || !svcAvailable || !svcBrowserSupport)) svcEnabled = false;
+    if (svcEnabled && (context?.state === 'running' || !svcAvailable || !svcBrowserSupport)) svcEnabled = false;
     else if (svcAvailable && svcBrowserSupport) svcEnabled = true;
     else return;
     hasGesture = true;

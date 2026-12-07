@@ -121,7 +121,7 @@ function fixture(options = {}) {
     close() { window.cortiWorldAudio.dispose(); },
   };
 }
-test('SVC playback is opt-in and requires a gesture, resets on reconnect and keeps both speakers separate', async () => {
+test('saved SVC opt-in restores without a new gesture and keeps both speakers separate across reconnect', async () => {
   const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': 'on',
     'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
   const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
@@ -134,10 +134,7 @@ test('SVC playback is opt-in and requires a gesture, resets on reconnect and kee
   view.socket.emit('svcVoiceAvailable', true);
   await view.ready();
   assert.equal(voiceButton.hidden, false);
-  assert.deepEqual(subscriptions, []);
-  send(true, 1, 1);
-  assert.equal(view.starts.length, 0);
-  await view.unlock();
+  assert.equal(voiceButton.textContent, '附近语音 开启');
   assert.deepEqual(subscriptions, [true]);
   send(true, 1, 1);
   send(true, 1, 1);
@@ -162,6 +159,39 @@ test('SVC playback is opt-in and requires a gesture, resets on reconnect and kee
   assert.equal(view.starts.length, 3);
   view.close();
 });
+test('SVC restoration leaves default and explicitly disabled nearby voice off', async () => {
+  for (const preference of [undefined, 'off']) {
+    const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': preference,
+      'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
+    const subscriptions = [];
+    view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+    view.socket.emit('svcVoiceAvailable', true);
+    await view.ready();
+    assert.equal(view.contexts.length, 0);
+    await view.unlock();
+    assert.deepEqual(subscriptions, []);
+    assert.equal(view.api.state().svcVoice.enabled, false);
+    view.close();
+  }
+});
+test('saved SVC opt-in stays unsubscribed until the browser grants audio playback', async () => {
+  const options = { svc: true, audioPanel: true, denyUnlock: true, storage: { 'mc-viewer-svc-voice': 'on',
+    'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } };
+  const view = fixture(options);
+  const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
+  const subscriptions = [];
+  view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  assert.equal(view.contexts[0].state, 'suspended');
+  assert.equal(voiceButton.textContent, '附近语音 点击开启');
+  assert.deepEqual(subscriptions, []);
+  options.denyUnlock = false;
+  voiceButton.emit('click');
+  await view.ready();
+  assert.deepEqual(subscriptions, [true]);
+  view.close();
+});
 test('SVC control identifies unsupported browsers without subscribing or affecting game audio', async () => {
   const view = fixture({ svc: true, audioPanel: true, secure: false });
   const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
@@ -183,7 +213,6 @@ test('SVC drain acknowledges only after the last scheduled owner audio has ended
   view.socket.on('svcVoiceSubscribe', (_, version) => { protocol = version; });
   view.socket.emit('svcVoiceAvailable', true);
   await view.ready();
-  await view.unlock();
   assert.equal(protocol, 1);
   const owner = { stream: 4, sequence: 1, self: true, opus: Uint8Array.of(1).buffer };
   view.socket.emit('svcVoice', owner);
