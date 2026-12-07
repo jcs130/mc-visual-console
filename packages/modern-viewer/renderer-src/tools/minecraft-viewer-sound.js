@@ -105,6 +105,18 @@ function cortiAudioStatus(snapshot) {
   return [effects, source, music, foreground, snapshot.musicSource === 'custom' ? snapshot.catalogError : null].filter(Boolean).join(' · ');
 }
 
+function cortiSvcInitiallyEnabled() {
+  try {
+    const saved = localStorage.getItem('mc-viewer-svc-voice');
+    if (saved !== null) return saved === 'on';
+    const { parent, top, location } = window;
+    if (parent === window || parent !== top || location.protocol !== 'http:' || location.hostname !== '127.0.0.1') return false;
+    // The local broadcast shell is the only default-on surface. The decision
+    // does not write a preference, so ordinary Viewer tabs retain their default.
+    return parent.location.origin === location.origin && parent.location.pathname === '/live/';
+  } catch { return false; }
+}
+
 function cortiInstallWorldSound(socket) {
   const button = document.getElementById('corti-sound-toggle');
   const musicButton = document.getElementById('corti-music-toggle');
@@ -116,6 +128,20 @@ function cortiInstallWorldSound(socket) {
   let reloadButton = document.querySelector('[data-mc-bgm-reload]');
   const settings = document.querySelector('.viewer-audio-settings');
   const installedControls = [];
+  let svcButton = null;
+  let svcVolumeControl = null;
+  if (settings && document.createElement && typeof cortiCreateSvcVoicePlayback === 'function') {
+    svcButton = document.createElement('button'); svcButton.type = 'button';
+    svcButton.dataset.mcSvcVoiceToggle = ''; svcButton.hidden = true;
+    settings.append(svcButton); installedControls.push(svcButton);
+    svcVolumeControl = document.createElement('label'); svcVolumeControl.textContent = '附近语音音量';
+    svcVolumeControl.hidden = true;
+    const volume = document.createElement('input');
+    volume.type = 'range'; volume.min = '0'; volume.max = '1'; volume.step = '0.05';
+    volume.dataset.cortiAudioVolume = 'svcVoice';
+    svcVolumeControl.append(volume);
+    settings.append(svcVolumeControl); installedControls.push(svcVolumeControl);
+  }
   if (settings && document.createElement && !sourceSelect) {
     const label = document.createElement('label'); label.textContent = '音乐来源';
     sourceSelect = document.createElement('select'); sourceSelect.dataset.mcBgmSource = '';
@@ -136,10 +162,14 @@ function cortiInstallWorldSound(socket) {
   const savedMusic = loadPreference('corti-viewer-music', null);
   let enabled = savedEffects !== 'off';
   let musicEnabled = savedMusic !== 'off';
+  let svcEnabled = cortiSvcInitiallyEnabled();
+  let svcAvailable = null;
+  let svcBrowserSupport = null;
+  let svcSubscribed = false;
   let musicSource = loadPreference('mc-viewer-music-source', 'vanilla');
   if (!['vanilla', 'custom', 'off'].includes(musicSource)) musicSource = 'vanilla';
   const volumes = { master: 0.7, effects: 0.8, music: 0.35, records: 1, weather: 0.75,
-    blocks: 1, hostile: 1, neutral: 1, players: 1, ambient: 0.85, voice: 1 };
+    blocks: 1, hostile: 1, neutral: 1, players: 1, ambient: 0.85, voice: 1, svcVoice: 1 };
   try {
     const stored = JSON.parse(loadPreference('mc-viewer-audio-volumes', '{}'));
     for (const key of Object.keys(volumes)) if (Number.isFinite(stored[key])) volumes[key] = Math.max(0, Math.min(1, stored[key]));
@@ -192,6 +222,20 @@ function cortiInstallWorldSound(socket) {
   const bindings = [];
   const localTimers = new Map();
   const now = () => performance.now();
+  const svcPlayback = typeof cortiCreateSvcVoicePlayback === 'function' ? cortiCreateSvcVoicePlayback({
+    context: () => context, destination: () => channel('svcVoice'), now,
+    Decoder: window.AudioDecoder, Chunk: window.EncodedAudioChunk, secure: window.isSecureContext !== false,
+    onUnsupported: () => { svcBrowserSupport = false; syncSvcSubscription(); update(); },
+  }) : null;
+  const syncSvcSubscription = () => {
+    const next = Boolean(!disposed && connected && svcAvailable && svcEnabled
+      && svcBrowserSupport && context?.state === 'running' && volumes.master && volumes.svcVoice);
+    if (svcSubscribed === next) return;
+    svcSubscribed = next;
+    if (connected) socket.emit('svcVoiceSubscribe', next, 1);
+    if (!next) svcPlayback?.reset();
+  };
+  const audioContextChanged = () => { syncSvcSubscription(); update(); };
   const musicIncluded = () => manifest?.audioProfile !== 'effects-only';
   const musicAvailable = () => musicSource === 'custom' ? Boolean(customCatalog) : Boolean(manifest && musicIncluded());
   const musicCandidate = () => musicSource === 'off' ? null : musicSource === 'custom'
@@ -219,6 +263,8 @@ function cortiInstallWorldSound(socket) {
     soundEnabled: enabled, musicEnabled, musicSource, volumes: { ...volumes }, voices: voices.size, pendingLocalSounds: localTimers.size,
     customCatalogAvailable: Boolean(customCatalog), customTrackCount: customCatalog?.tracks.length ?? 0,
     catalogError, foregroundAudio: { ...foreground },
+    svcVoice: { available: svcAvailable, supported: svcBrowserSupport, enabled: svcEnabled,
+      subscribed: svcSubscribed, ...svcPlayback?.stats() },
     music: [...voices.values()].find(voice => voice.category === 'music')?.name ?? null,
     musicTrack: [...voices.values()].find(voice => voice.category === 'music')?.track ?? null,
     playback: { contextState: context?.state ?? null, contextTime: Number.isFinite(context?.currentTime) ? context.currentTime : null,
@@ -261,6 +307,19 @@ function cortiInstallWorldSound(socket) {
     if (playMusicButton) playMusicButton.disabled = !bgmAvailable || !connected || !origin || !musicCandidate() || foreground.music
       || !volumes.master || !volumes.music || [...voices.values()].some(voice => ['music', 'records'].includes(voice.category));
     if (sourceSelect) sourceSelect.value = musicSource;
+    if (svcButton) {
+      svcButton.hidden = svcAvailable === null;
+      svcVolumeControl.hidden = svcButton.hidden;
+      svcButton.disabled = (!connected || !svcAvailable || svcBrowserSupport !== true) && !svcEnabled;
+      const label = svcBrowserSupport === false ? '浏览器不支持'
+        : !connected || !svcAvailable ? '未连接'
+          : svcBrowserSupport === null ? '检测中'
+            : !svcEnabled ? '关闭' : !snapshot.unlocked ? '点击开启'
+              : !volumes.master || !volumes.svcVoice ? '静音' : '开启';
+      svcButton.textContent = `附近语音 ${label}`;
+      svcButton.title = svcBrowserSupport === false ? '附近语音需要支持 Opus 解码的浏览器及 HTTPS 或本机页面' : '';
+      svcButton.setAttribute('aria-pressed', String(svcEnabled));
+    }
     const output = document.querySelector('[data-corti-audio-status]');
     if (output) {
       output.textContent = cortiAudioStatus(snapshot);
@@ -278,10 +337,12 @@ function cortiInstallWorldSound(socket) {
   };
   const channelVolume = category => category === 'music'
     ? (musicEnabled && musicSource !== 'off' ? volumes.music * (foreground.music ? 0 : foreground.speech ? 0.2 : 1) : 0)
-    : enabled ? volumes.effects * (volumes[category] ?? 1) : 0;
+    : category === 'svcVoice' ? (svcEnabled ? volumes.svcVoice : 0)
+      : enabled ? volumes.effects * (volumes[category] ?? 1) : 0;
   const mixer = () => {
     if (master) master.gain.value = volumes.master;
     for (const [category, gain] of channels) gain.gain.value = channelVolume(category);
+    syncSvcSubscription();
     update();
   };
   const channel = category => {
@@ -393,6 +454,7 @@ function cortiInstallWorldSound(socket) {
   };
   const reset = () => {
     generation += 1; stop();
+    svcPlayback?.reset();
     for (const timer of localTimers.keys()) clearTimeout(timer);
     localTimers.clear(); entities.clear(); recentServerSounds.clear();
     origin = null; explicitMusic = null; musicContextKey = null;
@@ -406,19 +468,29 @@ function cortiInstallWorldSound(socket) {
     clearTimeout(foregroundTimer); foregroundTimer = null; foreground = { speech: false, music: false }; mixer();
   };
   const resume = async ({ restorePreference = false } = {}) => {
-    if (disposed || !AudioContextClass || (!hasGesture && !restorePreference) || (!enabled && !musicEnabled)) return;
+    if (disposed || !AudioContextClass || (!hasGesture && !restorePreference)
+      || (!enabled && !musicEnabled && !svcEnabled)) return;
     try {
       if (!context) {
         context = new AudioContextClass();
         master = context.createGain(); master.gain.value = volumes.master; master.connect(context.destination);
-        context.addEventListener?.('statechange', update);
+        context.addEventListener?.('statechange', audioContextChanged);
       }
       await context.resume();
       lastAudioError = context.state === 'running' ? null : '浏览器仍未允许声音，请再点击音频按钮';
       updateListener();
       if (musicEnabled && nextMusicAt === Infinity) scheduleMusic(true);
     } catch { lastAudioError = '浏览器未允许声音，请点击音频按钮'; }
-    update();
+    audioContextChanged();
+  };
+  let svcRestoreAttempted = false;
+  const restoreSvcPreference = () => {
+    if (svcRestoreAttempted || !connected || !svcAvailable || !svcBrowserSupport || !svcEnabled
+      || !volumes.master || !volumes.svcVoice || context?.state === 'running') return;
+    // A saved opt-in can request a resume. Playback still waits for the browser
+    // to put the AudioContext into its running state.
+    svcRestoreAttempted = true;
+    void resume({ restorePreference: true });
   };
   const validPosition = value => value && ['x', 'y', 'z'].every(key => Number.isFinite(value[key]));
   const serverKey = event => `${event.name}|${event.entityId ?? ''}`;
@@ -727,7 +799,25 @@ function cortiInstallWorldSound(socket) {
     if (packet?.critical === true) playLocal({ name: 'entity.player.attack.crit', category: 'players', position: null, volume: 1, pitch: 1 });
   });
   on('presentationEvent', localPickup); on('viewerReset', reset);
-  on('disconnect', () => { connected = false; reset(); update(); });
+  on('svcVoiceAvailable', available => {
+    if (typeof available !== 'boolean') return;
+    svcAvailable = available;
+    if (available && svcBrowserSupport === null) void (svcPlayback?.supported() ?? Promise.resolve(false)).then(supported => {
+      if (disposed) return;
+      svcBrowserSupport = supported && Boolean(AudioContextClass);
+      restoreSvcPreference();
+      audioContextChanged();
+    });
+    else restoreSvcPreference();
+    audioContextChanged();
+  });
+  on('svcVoiceReset', () => svcPlayback?.reset());
+  on('svcVoice', packet => { if (svcSubscribed) svcPlayback?.packet(packet); });
+  on('svcVoiceDrain', (stream, acknowledge) => {
+    if (!svcPlayback || typeof acknowledge !== 'function') return;
+    void svcPlayback.drainSelf(stream).then(() => acknowledge({ stream }), () => {});
+  });
+  on('disconnect', () => { connected = false; if (svcAvailable !== null) svcAvailable = false; reset(); update(); });
   on('connect', () => { connected = true; reset(); update(); });
   const gesture = () => { hasGesture = true; void resume(); };
   // Let the dedicated button's click own its unlock/toggle decision. Unlocking
@@ -735,7 +825,8 @@ function cortiInstallWorldSound(socket) {
   const pageGesture = event => {
     if (event?.target === button || event?.target === musicButton || button?.contains?.(event?.target)
       || musicButton?.contains?.(event?.target) || event?.target === testButton || event?.target === playMusicButton
-      || testButton?.contains?.(event?.target) || playMusicButton?.contains?.(event?.target)) return;
+      || testButton?.contains?.(event?.target) || playMusicButton?.contains?.(event?.target)
+      || event?.target === svcButton || svcButton?.contains?.(event?.target)) return;
     gesture();
   };
   document.addEventListener('pointerdown', pageGesture, { passive: true });
@@ -763,6 +854,16 @@ function cortiInstallWorldSound(socket) {
     if (!musicEnabled) stop({ category: 'music' }); else scheduleMusic(true);
     mixer(); if (musicEnabled) void resume();
   };
+  const toggleSvcVoice = () => {
+    if (disposed) return;
+    if (svcEnabled && (context?.state === 'running' || !svcAvailable || !svcBrowserSupport)) svcEnabled = false;
+    else if (svcAvailable && svcBrowserSupport) svcEnabled = true;
+    else return;
+    hasGesture = true;
+    savePreference('mc-viewer-svc-voice', svcEnabled ? 'on' : 'off');
+    mixer(); if (svcEnabled) void resume();
+  };
+  svcButton?.addEventListener('click', toggleSvcVoice);
   button?.addEventListener('click', toggleEffects); musicButton?.addEventListener('click', toggleMusic);
   const testSound = async () => {
     hasGesture = true;
@@ -799,7 +900,7 @@ function cortiInstallWorldSound(socket) {
     const handler = () => { setVolume(key, Number(input.value)); gesture(); };
     input.addEventListener('input', handler); return [input, handler];
   });
-  const timer = setInterval(() => { tickMusic(); tickWeather(); tickBurning(); update(); }, 1000);
+  const timer = setInterval(() => { tickMusic(); tickWeather(); tickBurning(); svcPlayback?.prune(); update(); }, 1000);
   const controller = { state, setVolume, setMusicSource, reloadCatalog, setForegroundAudio, play, stop, reset, unlock: gesture,
     dispose() {
       if (disposed) return; disposed = true; reset(); clearInterval(timer);
@@ -812,7 +913,8 @@ function cortiInstallWorldSound(socket) {
       sourceSelect?.removeEventListener('change', onSource); reloadButton?.removeEventListener('click', onReload);
       for (const control of installedControls) control.remove();
       for (const [input, handler] of inputHandlers) input.removeEventListener('input', handler);
-      context?.removeEventListener?.('statechange', update); void context?.close(); buffers.clear();
+      svcButton?.removeEventListener('click', toggleSvcVoice);
+      context?.removeEventListener?.('statechange', audioContextChanged); void context?.close(); buffers.clear();
     } };
   window.addEventListener('pagehide', () => controller.dispose(), { once: true });
   window.cortiWorldAudio = controller;

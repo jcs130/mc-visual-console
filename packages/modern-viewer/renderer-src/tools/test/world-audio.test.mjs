@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createContext, runInContext } from 'node:vm';
 import { test } from 'node:test';
 import { createViewerMining } from '../../host/viewer-mining.mjs';
+import { createSvcVoicePlayback } from '../../src/modern-viewer/svc-voice-playback.js';
 
 const script = await readFile(new URL('../minecraft-viewer-sound.js', import.meta.url), 'utf8');
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise(resolve => setImmediate(resolve)); };
@@ -32,7 +33,7 @@ class Events {
   constructor() { this.handlers = new Map(); this.dataset = {}; }
   addEventListener(name, fn) { const list = this.handlers.get(name) || []; list.push(fn); this.handlers.set(name, list); }
   removeEventListener(name, fn) { this.handlers.set(name, (this.handlers.get(name) || []).filter(value => value !== fn)); }
-  emit(name, value) { for (const fn of this.handlers.get(name) || []) fn(value); }
+  emit(name, ...args) { for (const fn of this.handlers.get(name) || []) fn(...args); }
   setAttribute() {}
   append(...children) { this.children ??= []; this.children.push(...children); }
   remove() { this.removed = true; }
@@ -56,6 +57,12 @@ function fixture(options = {}) {
   const socket = new Events(); socket.connected = true;
   socket.on = socket.addEventListener; socket.off = socket.removeEventListener;
   const window = new Events(); window.dispatchEvent = () => {};
+  if (options.audioFrame) {
+    window.location = new URL(options.audioFrame.location);
+    window.parent = { location: new URL(options.audioFrame.parent) };
+    window.top = options.audioFrame.nested ? {} : window.parent;
+  }
+
   const node = () => ({ gain: { value: 1 }, connect(other) { this.destination = other; return other; }, disconnect() {} });
   class AudioContext {
     constructor() { this.state = 'suspended'; this.destination = {}; this.listener = Object.fromEntries([
@@ -64,6 +71,11 @@ function fixture(options = {}) {
     createGain() { return node(); }
     createPanner() { const value = Object.assign(node(), { positionX: { value: 0 }, positionY: { value: 0 }, positionZ: { value: 0 } }); panners.push(value); return value; }
     createBufferSource() { return Object.assign(node(), { playbackRate: { value: 1 }, start() { starts.push(this); }, stop() { this.stopped = true; this.onended?.(); } }); }
+    createBuffer(channels, frames, rate) {
+      const data = new Float32Array(frames);
+      return { duration: frames / rate, getChannelData: () => data };
+    }
+    get currentTime() { return clock / 1000; }
     createMediaElementSource(value) { const source = Object.assign(node(), { media: value }); value.source = source; return source; }
     async decodeAudioData(bytes) { return options.decode ? options.decode(bytes) : { bytes, duration: 0.5 }; }
     addEventListener() {} removeEventListener() {}
@@ -77,8 +89,24 @@ function fixture(options = {}) {
     load() {}
   }
   window.AudioContext = AudioContext;
+  if (options.svc) {
+    window.isSecureContext = options.secure !== false;
+    window.EncodedAudioChunk = class { constructor(init) { Object.assign(this, init); } };
+    window.AudioDecoder = class {
+      static async isConfigSupported(config) { return { supported: config.codec === 'opus' && options.codecSupported !== false }; }
+      constructor({ output }) { this.output = output; this.decodeQueueSize = 0; }
+      configure() { this.state = 'configured'; }
+      decode(chunk) {
+        this.output({ numberOfChannels: 1, numberOfFrames: 960, sampleRate: 48000,
+          copyTo: data => data.fill(new Uint8Array(chunk.data)[0]), close() {} });
+      }
+      async flush() {}
+      close() { this.state = 'closed'; }
+    };
+  }
   const storage = new Map(Object.entries(options.storage ?? {}));
   const vm = createContext({ window, document, socket, Audio, URL, CustomEvent: class {},
+    ...(options.svc ? { cortiCreateSvcVoicePlayback: createSvcVoicePlayback } : {}),
     performance: { now: () => clock }, localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value) },
     fetch: async (url, requestConfig) => { requests.push(url); requestOptions.push(requestConfig);
       if (url.endsWith('custom-bgm.json')) return options.customFetch ? options.customFetch()
@@ -99,6 +127,144 @@ function fixture(options = {}) {
     close() { window.cortiWorldAudio.dispose(); },
   };
 }
+test('saved SVC opt-in restores without a new gesture and keeps both speakers separate across reconnect', async () => {
+  const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': 'on',
+    'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
+  const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
+  const subscriptions = [];
+  view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+  const send = (self, sequence, value) => view.socket.emit('svcVoice', {
+    stream: 4, sequence, self, opus: Uint8Array.of(value).buffer,
+  });
+  assert.equal(voiceButton.hidden, true);
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  assert.equal(voiceButton.hidden, false);
+  assert.equal(voiceButton.textContent, '附近语音 开启');
+  assert.deepEqual(subscriptions, [true]);
+  send(true, 1, 1);
+  send(true, 1, 1);
+  send(false, 1, 2);
+  assert.equal(view.starts.length, 2);
+  assert.equal(view.starts[0].buffer.getChannelData(0)[0], 1);
+  assert.equal(view.starts[1].buffer.getChannelData(0)[0], 2);
+  assert.equal(view.api.state().svcVoice.scheduled.nearby, 1);
+  assert.equal(view.api.state().svcVoice.scheduled.self, 1);
+  view.socket.emit('svcVoiceReset');
+  assert.ok(view.starts.every(source => source.stopped));
+  view.socket.emit('disconnect');
+  view.socket.emit('connect');
+  send(false, 2, 2);
+  assert.equal(view.starts.length, 2);
+  view.socket.emit('svcVoiceAvailable', true);
+  send(false, 1, 3);
+  assert.equal(view.starts.length, 3);
+  voiceButton.emit('click');
+  assert.deepEqual(subscriptions, [true, true, false]);
+  send(false, 2, 2);
+  assert.equal(view.starts.length, 3);
+  view.close();
+});
+test('SVC restoration leaves default and explicitly disabled nearby voice off', async () => {
+  for (const preference of [undefined, 'off']) {
+    const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': preference,
+      'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
+    const subscriptions = [];
+    view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+    view.socket.emit('svcVoiceAvailable', true);
+    await view.ready();
+    assert.equal(view.contexts.length, 0);
+    await view.unlock();
+    assert.deepEqual(subscriptions, []);
+    assert.equal(view.api.state().svcVoice.enabled, false);
+    view.close();
+  }
+});
+test('only the outermost local broadcast frame enables SVC without a saved preference', async () => {
+  const live = { location: 'http://127.0.0.1:7793/third/', parent: 'http://127.0.0.1:7793/live/' };
+  for (const [frame, manual, expected] of [
+    [live, undefined, true],
+    [live, 'off', false],
+    [{ ...live, nested: true }, undefined, false],
+    [{ ...live, parent: 'http://127.0.0.1:7793/other/' }, undefined, false],
+    [{ ...live, parent: 'http://127.0.0.1:7800/live/' }, undefined, false],
+    [{ location: 'https://viewer.test/third/', parent: 'https://viewer.test/live/' }, undefined, false],
+  ]) {
+    const view = fixture({ svc: true, audioFrame: frame, storage: {
+      'mc-viewer-svc-voice': manual, 'corti-viewer-music': 'off', 'corti-viewer-sound': 'off',
+    } });
+    const subscriptions = [];
+    view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+    view.socket.emit('svcVoiceAvailable', true);
+    await view.ready();
+    assert.equal(view.api.state().svcVoice.enabled, expected);
+    assert.deepEqual(subscriptions, expected ? [true] : []);
+    assert.equal(view.storage.get('mc-viewer-svc-voice'), manual);
+    view.close();
+  }
+});
+test('saved SVC opt-in stays unsubscribed until the browser grants audio playback', async () => {
+  const options = { svc: true, audioPanel: true, denyUnlock: true, storage: { 'mc-viewer-svc-voice': 'on',
+    'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } };
+  const view = fixture(options);
+  const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
+  const subscriptions = [];
+  view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  assert.equal(view.contexts[0].state, 'suspended');
+  assert.equal(voiceButton.textContent, '附近语音 点击开启');
+  assert.deepEqual(subscriptions, []);
+  options.denyUnlock = false;
+  voiceButton.emit('click');
+  await view.ready();
+  assert.deepEqual(subscriptions, [true]);
+  view.close();
+});
+test('SVC control identifies unsupported browsers without subscribing or affecting game audio', async () => {
+  const view = fixture({ svc: true, audioPanel: true, secure: false });
+  const voiceButton = view.settings.children.find(child => Object.hasOwn(child.dataset, 'mcSvcVoiceToggle'));
+  const subscriptions = [];
+  view.socket.on('svcVoiceSubscribe', value => subscriptions.push(value));
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  assert.equal(voiceButton.disabled, true);
+  assert.match(voiceButton.title, /HTTPS/);
+  await view.unlock();
+  assert.deepEqual(subscriptions, []);
+  assert.equal(view.api.state().unlocked, true);
+  view.close();
+});
+test('SVC drain acknowledges only after the last scheduled owner audio has ended', async () => {
+  const view = fixture({ svc: true, audioPanel: true, storage: { 'mc-viewer-svc-voice': 'on',
+    'corti-viewer-music': 'off', 'corti-viewer-sound': 'off' } });
+  let protocol;
+  view.socket.on('svcVoiceSubscribe', (_, version) => { protocol = version; });
+  view.socket.emit('svcVoiceAvailable', true);
+  await view.ready();
+  assert.equal(protocol, 1);
+  const owner = { stream: 4, sequence: 1, self: true, opus: Uint8Array.of(1).buffer };
+  view.socket.emit('svcVoice', owner);
+  view.socket.emit('svcVoice', { ...owner, self: false });
+  assert.equal(view.starts.length, 2);
+  const receipts = [];
+  view.socket.emit('svcVoiceDrain', 4, row => receipts.push(row.stream));
+  await view.ready();
+  assert.deepEqual(receipts, []);
+  view.starts[0].onended();
+  await view.ready();
+  assert.deepEqual(receipts, [4]);
+  assert.equal(view.starts[1].stopped, undefined);
+  view.socket.emit('svcVoice', { ...owner, sequence: 2 });
+  assert.equal(view.starts.length, 2, 'a late packet cannot resurrect drained audio');
+  view.socket.emit('svcVoice', { ...owner, stream: 5 });
+  view.socket.emit('svcVoiceDrain', 5, row => receipts.push(row.stream));
+  view.socket.emit('svcVoiceReset');
+  await view.ready();
+  assert.equal(view.starts[2].stopped, true);
+  assert.deepEqual(receipts, [4, 5]);
+  view.close();
+});
 test('audio waits for a browser gesture and preserves vanilla high pitch and zero volume', async () => {
   const view = fixture(); await view.ready();
   assert.equal(view.contexts.length, 0);
