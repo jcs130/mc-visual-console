@@ -1121,6 +1121,15 @@ async function initializeRenderer(version) {
       setBlockStateId: () => {},
     };
     await viewer.startWorld(emptyWorld, renderDistance, viewer.playerState.reactive, initial);
+    if (isPhotoView) {
+      const pauseCaptureRendering = (paused) => {
+        if (typeof paused === "boolean") viewer.inWorldRenderingConfig.paused = paused;
+      };
+      globalThis.__mcViewerSetPaused = pauseCaptureRendering;
+      window.addEventListener("pagehide", () => {
+        if (globalThis.__mcViewerSetPaused === pauseCaptureRendering) delete globalThis.__mcViewerSetPaused;
+      }, { once: true });
+    }
     // Resource animation setup must not delay initial buffered chunk replay.
     globalThis.atlasAnimationDiagnostics=()=>({loading:true});
     void installAtlasAnimations(globalThis.world,{onProgress:state=>{globalThis.atlasAnimationDiagnostics=()=>state;}}).then(animations=>{globalThis.atlasAnimationDiagnostics=()=>animations.stats();window.addEventListener('beforeunload',()=>animations.dispose(),{once:true});}).catch(error=>{globalThis.atlasAnimationDiagnostics=()=>({unavailable:String(error.message)});console.warn('Atlas animation unavailable:',error.message);});
