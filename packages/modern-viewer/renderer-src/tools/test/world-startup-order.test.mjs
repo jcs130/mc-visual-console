@@ -15,6 +15,29 @@ const distanceJs = (await transform(`${chunkPos.replace('export ', '')}\nclass D
 const flush = source.slice(source.indexOf('function flushPendingWorld()'), source.indexOf('\nfunction publishFirstPersonEntity('));
 const apply = source.slice(source.indexOf('function applyPosition('), source.indexOf('\nfunction focusEntityById('));
 
+test('idle capture can pause and resume its renderer without exposing the hook to the live viewer', () => {
+  const afterStart = source.indexOf('await viewer.startWorld(emptyWorld, renderDistance, viewer.playerState.reactive, initial);');
+  const start = source.indexOf('\n    if (isPhotoView) {', afterStart);
+  const end = source.indexOf('\n    // Resource animation setup', start);
+  assert.ok(afterStart >= 0 && afterStart < start && start < end);
+  const install = source.slice(start, end);
+  for (const isPhotoView of [false, true]) {
+    const window = new EventTarget();
+    const config = { paused: false };
+    const context = { isPhotoView, window, viewer: { inWorldRenderingConfig: config } };
+    vm.runInNewContext(install, context);
+    if (isPhotoView) {
+      context.__mcViewerSetPaused(true);
+      assert.equal(config.paused, true);
+      context.__mcViewerSetPaused(false);
+      context.__mcViewerSetPaused('true');
+      assert.equal(config.paused, false);
+      window.dispatchEvent(new Event('pagehide'));
+    }
+    assert.equal(context.__mcViewerSetPaused, undefined);
+  }
+});
+
 function harness(position = null, ready = true) {
   const handlers = new Map(), events = [], noop = () => {};
   const context = vm.createContext({
