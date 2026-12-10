@@ -22,6 +22,8 @@ test('all camera modes mount the same survival and interaction HUD without a dep
     assert.match(html, /href="\/\?obs=1&amp;obsEdit=1"/);
     assert.doesNotMatch(html, /speech-bubble\.js|CortiLan|192\.168\.|127\.0\.0\.1|I:\\/);
   }
+  assert.doesNotMatch(renderViewerPage('first'), /data-view="godview"/);
+  assert.match(renderViewerPage('first', { godView: true }), /href="\/godview\/" data-view="godview"/);
   assert.throws(() => renderViewerPage('<script>alert(1)</script>'), TypeError);
 });
 
@@ -32,8 +34,8 @@ test('page export is repeatable and preserves other generated assets', async () 
     await writeFile(join(output, 'public', 'asset-marker.json'), '{"keep":true}');
     await writeViewerPages(output);
     assert.equal(await readFile(join(output, 'public', 'asset-marker.json'), 'utf8'), '{"keep":true}');
-    for (const [mode, route] of [['first', ''], ['third', 'third'], ['3dview', '3dview']]) {
-      assert.equal(await readFile(join(output, 'public', route, 'index.html'), 'utf8'), renderViewerPage(mode));
+    for (const [mode, route] of [['first', ''], ['third', 'third'], ['3dview', '3dview'], ['godview', 'godview']]) {
+      assert.equal(await readFile(join(output, 'public', route, 'index.html'), 'utf8'), renderViewerPage(mode, { godView: true }));
     }
     assert.equal(await readFile(join(output, 'public', 'viewer.css'), 'utf8'), VIEWER_CSS);
   } finally {

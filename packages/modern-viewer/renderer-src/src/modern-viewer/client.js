@@ -10,6 +10,8 @@ import { missingLoadedChunkOrigins, pendingChunkOrigins, stuckLoadedChunkOrigins
 import { blockModelDiagnostics } from "./block-model-diagnostics.js";
 import { captureOverview } from "./overview-capture.js";
 import { captureSubmap, createSubmapSession } from "./submap-capture.js";
+import { captureGodView } from "./godview-capture.js";
+import { installGodViewController } from "./godview-controller.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
 import { installCameraWater } from './camera-water.js';
@@ -171,11 +173,13 @@ const queryValue = (name) => (pageQuery.has(name) ? pageQuery.get(name) : module
 const isPhotoView = queryValue("photo") === "1";
 const isObsOverlay = !isPhotoView && (queryValue("obs") === "1" || queryValue("overlay") === "1"
   || window.location.pathname.startsWith("/obs/"));
-const viewMode = isObsOverlay ? "first" : window.location.pathname.startsWith("/3dview")
-  ? "3dview"
-  : window.location.pathname.startsWith("/third")
-    ? "third"
-    : "first";
+const viewMode = isObsOverlay ? "first" : document.body.dataset.viewMode === "godview" || window.location.pathname.startsWith("/godview")
+  ? "godview"
+  : window.location.pathname.startsWith("/3dview")
+    ? "3dview"
+    : window.location.pathname.startsWith("/third")
+      ? "third"
+      : "first";
 const isFirstPersonView = viewMode === "first";
 if (isObsOverlay) {
   document.documentElement.dataset.obsOverlay = "true";
@@ -208,6 +212,7 @@ function resetObsHands() {
 }
 const isFreeOrbitView = viewMode === "third";
 const isDungeonView = viewMode === "3dview";
+const isGodView = viewMode === "godview";
 const usesWorldAvatar = !isFirstPersonView;
 const firstPersonFov = clampQueryNumber(queryValue("fov"), 30, 140, isObsOverlay ? 70 : 120);
 const thirdPersonFov = clampQueryNumber(queryValue("fov"), 30, 140, isPhotoView ? 120 : 75);
@@ -218,6 +223,7 @@ let sceneSettings = loadSceneSettings(sceneStorage, { quality: queryValue('quali
 let qualityPreference = normalizeQualityPreference(sceneSettings.quality);
 let activeScenePolicy = null, sceneSettingsUi = null;
 let cameraSettings = loadCameraSettings(sceneStorage), cameraDirector = null, cameraSettingsUi = null;
+let godViewController = null, pendingBuildingCatalog = [], pendingGodViewShowcase = null, godViewShowcasePill = null, godViewShowcasePillTimer = null;
 if (isPhotoView || queryValue('fov') !== null) cameraSettings = { ...cameraSettings, fov: thirdPersonFov };
 let showChunkDiagnostics = chunkDiagnosticsEnabled(location.search, sceneStorage);
 // Mineflayer only has chunks around the bot. Stay inside that loaded radius so
@@ -808,7 +814,9 @@ const socket = io({
   reconnectionDelayMax: 3_000,
   transports: ["websocket", "polling"],
 });
-installAgentViewGallery({document,window,hidden:isPhotoView||isObsOverlay});
+const showAgentVlm = queryValue("agentVlm") === "1";
+installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
+  toolbarHidden:isObsOverlay,showPip:showAgentVlm});
 // Opt-in, loopback-only diagnostics: counts/errors only, never chat/audio.
 if(showChunkDiagnostics&&location.port==='7794'){
  const epoch=Date.now(),errors=[],observed=new WeakSet();let last=performance.now(),disconnect=null;
@@ -860,16 +868,24 @@ const stopConnectionStatus = installViewerConnectionStatus(socket, {
 window.addEventListener("beforeunload", stopConnectionStatus, { once: true });
 function clearCaptureGeometry() {
   perceptionGrid?.clear();
+  dungeonRoomCoverCache?.clear();
   pendingChunks.clear();
   pendingBlockUpdates.length = 0;
 }
 socket.on("biome", data => {
   if (submapSession.bind(data)) clearCaptureGeometry();
 });
-socket.on("disconnect", () => { submapSession.reset(); clearCaptureGeometry(); });
+function clearGodViewScene() {
+  pendingBuildingCatalog = [];
+  pendingGodViewShowcase = null;
+  godViewController?.resetScene();
+  if (godViewShowcasePill) godViewShowcasePill.hidden = true;
+}
+socket.on("disconnect", () => { submapSession.reset(); clearCaptureGeometry(); clearGodViewScene(); });
 socket.on("viewerReset", () => {
   submapSession.reset();
   clearCaptureGeometry();
+  clearGodViewScene();
   columnLoadedAt.clear();
   lastWorkerSectionKey = "";
   resetObsHands();
@@ -884,6 +900,38 @@ socket.on("chunkStreamState", (state) => {
     retried: Math.max(0, Math.floor(Number(state.retried) || 0)),
     at: Date.now(),
   };
+});
+
+function showGodViewShowcasePill(event) {
+  if (isGodView || isPhotoView || isObsOverlay || !event) return;
+  const label = typeof event.name === "string" && event.name.trim()
+    ? event.name.trim().slice(0, 32)
+    : typeof event.key === "string" && event.key.trim()
+      ? event.key.trim().slice(0, 32)
+      : "";
+  if (!label) return;
+  if (!godViewShowcasePill) {
+    godViewShowcasePill = document.createElement("a");
+    godViewShowcasePill.className = "godview-showcase-pill";
+    godViewShowcasePill.href = "/godview/";
+    document.body.append(godViewShowcasePill);
+  }
+  godViewShowcasePill.textContent = `上帝视角查看「${label}」 →`;
+  godViewShowcasePill.hidden = false;
+  clearTimeout(godViewShowcasePillTimer);
+  godViewShowcasePillTimer = setTimeout(() => {
+    if (godViewShowcasePill) godViewShowcasePill.hidden = true;
+  }, 18_000);
+}
+
+socket.on("buildingCatalog", (catalog) => {
+  pendingBuildingCatalog = Array.isArray(catalog) ? catalog.slice(0, 64) : [];
+  godViewController?.setBuildings(pendingBuildingCatalog);
+});
+socket.on("godViewShowcase", (event) => {
+  pendingGodViewShowcase = event && typeof event === "object" ? event : null;
+  if (godViewController) godViewController.applyShowcase(pendingGodViewShowcase);
+  else showGodViewShowcasePill(pendingGodViewShowcase);
 });
 
 socket.on("version", (version) => {
@@ -1051,6 +1099,7 @@ async function initializeRenderer(version) {
     if (!isObsOverlay) perceptionGrid = new SightGrid(version);
     if (!isObsOverlay) {
       dungeonRoomCoverCache = new RoomCoverCache(version);
+      globalThis.__cortiRoomCoverCache = dungeonRoomCoverCache;
     }
     if (usesWorldAvatar) {
       dungeonFloorMask = new RoomFloorMask(dungeonRoomCoverCache);
@@ -1079,6 +1128,7 @@ async function initializeRenderer(version) {
       {
         config: {
           obsOverlay: isObsOverlay,
+          preserveDrawingBuffer: isPhotoView,
           fpsLimit: 60,
           sceneBackground: isDungeonView ? "#253548" : "#8fc5ea",
           statsVisible: 0,
@@ -1131,8 +1181,12 @@ async function initializeRenderer(version) {
       }, { once: true });
     }
     // Resource animation setup must not delay initial buffered chunk replay.
-    globalThis.atlasAnimationDiagnostics=()=>({loading:true});
-    void installAtlasAnimations(globalThis.world,{onProgress:state=>{globalThis.atlasAnimationDiagnostics=()=>state;}}).then(animations=>{globalThis.atlasAnimationDiagnostics=()=>animations.stats();window.addEventListener('beforeunload',()=>animations.dispose(),{once:true});}).catch(error=>{globalThis.atlasAnimationDiagnostics=()=>({unavailable:String(error.message)});console.warn('Atlas animation unavailable:',error.message);});
+    if (isPhotoView) {
+      globalThis.atlasAnimationDiagnostics = () => ({ skipped: 'photo-view' });
+    } else {
+      globalThis.atlasAnimationDiagnostics=()=>({loading:true});
+      void installAtlasAnimations(globalThis.world,{onProgress:state=>{globalThis.atlasAnimationDiagnostics=()=>state;}}).then(animations=>{globalThis.atlasAnimationDiagnostics=()=>animations.stats();window.addEventListener('beforeunload',()=>animations.dispose(),{once:true});}).catch(error=>{globalThis.atlasAnimationDiagnostics=()=>({unavailable:String(error.message)});console.warn('Atlas animation unavailable:',error.message);});
+    }
     try { await loadItemAppearancePack(paperItemAppearances, { enabled: globalThis.itemAppearancePackAvailable !== false }); }
     catch (error) { paperItemAppearances.error=String(error.message); }
     installRendererEquipmentHandedness(globalThis.world?.entities);
@@ -1195,6 +1249,16 @@ async function initializeRenderer(version) {
         grid: perceptionGrid, ...submapSession.context(), selfId: resolveOwnAvatarEntity()?.id ?? pendingPlayerEntity?.id, document,
       });
     };
+    if (isPhotoView || isGodView) {
+      globalThis.__mcGodViewCapture = (options = {}) => {
+        if (!socket.connected || !rendererReady) throw new Error('godview connection unavailable');
+        return captureGodView(globalThis.world, options, {
+          position: latestPosition?.pos, dimension: npcWorldContext.dimension || submapSession.context()?.dimension || null,
+          width: window.innerWidth, height: window.innerHeight, document,
+          cutawayUniforms: dungeonVisibilityUniforms,
+        });
+      };
+    }
     viewerEffectSystem = new ViewerEffectSystem({
       preferences: sceneSettings,
       getWorld: () => globalThis.world,
@@ -2049,6 +2113,7 @@ function installNpcGameplay() {
       const context = normalizeNpcWorldContext(event.data.context);
       if (!context) return;
       const worldChanged = context.worldKey !== npcWorldContext.worldKey;
+      if (worldChanged && npcWorldContext.worldKey !== "default") clearGodViewScene();
       npcWorldContext = context;
       viewerEffectSystem?.ingestChat(context.chat);
       if (worldChanged) {
@@ -2532,7 +2597,7 @@ function installDungeonOcclusion() {
 }
 
 function scheduleDungeonOcclusionCheck() {
-  if (!usesWorldAvatar || !rendererReady || document.hidden) return;
+  if (!usesWorldAvatar || isGodView || !rendererReady || document.hidden) return;
   if (dungeonOcclusionCheckFrame !== null || dungeonOcclusionCheckTimer !== null) return;
   const queueFrame = () => {
     dungeonOcclusionCheckFrame = requestAnimationFrame((now) => {
@@ -2564,7 +2629,7 @@ function cancelDungeonOcclusionCheck() {
 }
 
 function runDungeonOcclusionCheck() {
-  if (!usesWorldAvatar || !rendererReady || !latestPosition || document.hidden) return;
+  if (!usesWorldAvatar || isGodView || !rendererReady || !latestPosition || document.hidden) return;
   const startedAt = performance.now();
   const world = globalThis.world;
   const camera = world?.camera;
@@ -2622,7 +2687,7 @@ function runDungeonOcclusionCheck() {
   refreshDungeonCutawayMaterials();
   const wasActive = dungeonOcclusionState.active;
   const unsupportedBody = focusedCharacterId === null
-    && (pendingAvatarState?.inWater === true || pendingAvatarState?.onGround === false);
+    && (pendingAvatarState?.inWater === true);
   dungeonOcclusionState = updateOcclusionHysteresis(
     dungeonOcclusionState,
     deepRoof || trace.occluded || roomCeiling || unsupportedBody,
@@ -5692,6 +5757,7 @@ function postToDashboard(message) {
 
 function applyOrbitCameraOffset() {
   if (!usesWorldAvatar) return;
+  if (isGodView && godViewController?.applyFrame?.()) return;
   if (isFreeOrbitView && applyDirectedCamera()) return;
   const camera = globalThis.world?.camera;
   if (!camera?.position) return;
@@ -5942,7 +6008,7 @@ function enhanceRendererQuality() {
   configureTrustedAvatarLighting();
   adaptiveQualityController = createAdaptiveQualityController({
     nativePixelRatio: finiteOr(globalThis.devicePixelRatio, 1),
-    maximumPixelRatio: 1.75,
+    maximumPixelRatio: 1.25,
     preference: qualityPreference,
   });
   applyRendererQuality(adaptiveQualityController.getSnapshot());
@@ -5955,7 +6021,7 @@ function enhanceRendererQuality() {
       globalThis.cortiViewerContent?.setParticlesEnabled(settings.particles);
       applyServerWeather();
       if (qualityChanged) adaptiveQualityController = createAdaptiveQualityController({
-        nativePixelRatio: finiteOr(globalThis.devicePixelRatio, 1), maximumPixelRatio: 1.75, preference: qualityPreference });
+        nativePixelRatio: finiteOr(globalThis.devicePixelRatio, 1), maximumPixelRatio: 1.25, preference: qualityPreference });
       applyRendererQuality(adaptiveQualityController.getSnapshot());
     } });
   if (isFreeOrbitView && !isObsOverlay && !isPhotoView) {
@@ -5964,6 +6030,22 @@ function enhanceRendererQuality() {
       onChange(settings) { if(cameraSettings.mode!==settings.mode)cameraDirector.reset(); cameraSettings=settings; applyPosition(true); },
       onShot(kind) { cameraDirector.startShot(kind,performance.now()); applyPosition(false); } });
     window.addEventListener('pagehide',()=>cameraDirector.dispose(),{once:true});
+  }
+  if (isGodView && !isObsOverlay && !isPhotoView) {
+    godViewController = installGodViewController({
+      document,
+      window,
+      getWorld: () => globalThis.world,
+      getViewer: () => viewer,
+      getPlayerPosition: () => resolveObserverTargetPosition(true)?.position ?? latestPosition?.pos ?? null,
+      setObserverFov,
+      captureGodViewFn: (opts) => globalThis.__mcGodViewCapture?.(opts),
+      maxRadius: maximumOrbitDistance,
+      hidden: isPhotoView,
+    });
+    if (pendingBuildingCatalog.length) godViewController.setBuildings(pendingBuildingCatalog);
+    if (pendingGodViewShowcase) godViewController.applyShowcase(pendingGodViewShowcase);
+    godViewController.scheduleTick();
   }
   startPerformanceMonitor();
 }
@@ -6148,6 +6230,12 @@ function installVisibilityHandling() {
     selfAvatarCameraVisibility = null;
     roomCutawayCap?.dispose();
     roomCutawayCap = null;
+    godViewController?.dispose();
+    godViewController = null;
+    clearTimeout(godViewShowcasePillTimer);
+    godViewShowcasePill?.remove();
+    godViewShowcasePill = null;
+    globalThis.__mcGodViewCapture = null;
     observerTransparency?.dispose();
     observerTransparency = null;
     observerSectionCulling?.dispose();

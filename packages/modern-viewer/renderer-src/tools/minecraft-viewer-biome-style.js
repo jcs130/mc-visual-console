@@ -160,7 +160,8 @@ function cortiInitializeBiomeStyle() {
   });
   cortiUpdateNightVisionButton();
   const canvas = document.getElementById('viewer-canvas');
-  if (canvas) canvas.style.transition = 'filter 1.4s ease';
+  // Avoid animating CSS filter transitions across full-screen WebGL frames.
+  if (canvas) canvas.style.transition = '';
   cortiSetBiome({ name: cortiBiomeTarget.name, dimension: cortiBiomeTarget.dimension });
   const desired = new ColorType();
   const dawn = new ColorType('#ffdbaf');

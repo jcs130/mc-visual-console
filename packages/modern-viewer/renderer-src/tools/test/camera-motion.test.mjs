@@ -28,6 +28,25 @@ for (const first of [true, false]) {
     assert.ok(steps.filter(step => step > 0.001).length > 50, 'motion continues between network samples');
     assert.ok(outputs.at(-1) > 3.4);
   });
+
+  test(`${first ? 'first-person' : 'observer'} camera keeps constant velocity under jittered 20 Hz updates`, () => {
+    const { sample, packet, tick } = harness(first);
+    sample(packet(0), true);
+    const packets = Array.from({ length: 41 }, (_, i) => ({
+      at: i === 0 ? 0 : i * 50 + (i % 2 ? 20 : 0),
+      x: i * 0.2,
+    }));
+    let latest = packets.shift();
+    const values = [];
+    for (let t = 5; t <= 2000; t += 1000 / 60) {
+      tick(1000 / 60);
+      while (packets.length && packets[0].at <= t) latest = packets.shift();
+      const pose = sample(packet(latest.x), false);
+      if (t >= 200 && t <= 1850) values.push(pose.pos.x);
+    }
+    const steps = values.slice(1).map((x, i) => x - values[i]);
+    assert.ok(steps.every(s => s > 0.02 && s < 0.14), `jittered steps stay smooth: ${Math.min(...steps)}..${Math.max(...steps)}`);
+  });
 }
 
 test('observer focus changes and teleports snap instead of sweeping across the map', () => {

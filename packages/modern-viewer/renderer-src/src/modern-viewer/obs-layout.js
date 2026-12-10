@@ -13,6 +13,7 @@ export const OBS_COMPONENTS = Object.freeze([
   ['worldMarkers', '开发者自定义点线面', '#agent-custom-markers'],
   ['agentPointer', '虚拟指针与点击反馈', '#agent-pointer, #agent-click-marker'],
   ['agentPresentation', 'Agent 图文和动画展示', '#agent-presentation'],
+  ['agentVlm', 'Agent VLM 观察窗', '#agent-vlm-pip'],
   ['skills', '技能面板', '#corti-skills'],
   ['chat', '聊天记录', '.corti-chat'],
   ['inventory', '背包和交易界面', '#corti-menu'],
