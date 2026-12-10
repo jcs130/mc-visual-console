@@ -36,7 +36,7 @@ test('clear views keep terrain intact while blocked views reveal the body or cav
   for (const isDungeonView of [true, false]) for (const situation of ['clear', 'wall', 'roof', 'unavailable']) {
     const calls = [];
     const context = {
-      usesWorldAvatar: true, isDungeonView, rendererReady: true, document: { hidden: false, getElementById: () => null },
+      usesWorldAvatar: true, isDungeonView, isGodView: false, rendererReady: true, document: { hidden: false, getElementById: () => null },
       latestPosition: { pos: { x: 0, y: 64.3, z: 0 } },
       world: { camera: { getWorldPosition: point => Object.assign(point, { x: 0, y: 10, z: 10 }) },
         cameraCollisionBlockCache: situation === 'unavailable' ? undefined : { isSolidBlock: (x,y,z) => situation === 'roof' && y === 26 },
@@ -88,7 +88,7 @@ test('leaving an obstruction releases the reveal after the existing clear-sample
   let occluded = true;
   let activations = 0, restores = 0;
   const context = {
-    usesWorldAvatar: true, isDungeonView: true, rendererReady: true,
+    usesWorldAvatar: true, isDungeonView: true, isGodView: false, rendererReady: true,
     document: { hidden: false, getElementById: () => null }, performance,
     latestPosition: { pos: { x: 0, y: 64, z: 0 } }, focusedCharacterId: null, pendingAvatarState: null,
     world: { camera: { getWorldPosition: point => Object.assign(point, { x: 0, y: 74, z: 10 }) },
@@ -128,4 +128,8 @@ test('leaving an obstruction releases the reveal after the existing clear-sample
   occluded=false;context.pendingAvatarState={inWater:true,onGround:false};
   for(let sample=0;sample<8;sample++)check();
   assert.equal(context.dungeonOcclusionDiagnostics.active,true,'a swimming body retains its local sight corridor despite clear or missing support rays');
+  const checks=context.dungeonOcclusionDiagnostics.checks;
+  context.isGodView=true;
+  check();
+  assert.equal(context.dungeonOcclusionDiagnostics.checks,checks,'GodView leaves the exterior intact');
 });

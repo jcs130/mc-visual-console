@@ -24,7 +24,8 @@ test('patchViewerChunkRendering applies cleanly to bundled minecraft-renderer af
     patched.includes('function wl(n,e,t,r){let i=b5(n),s=b5(e),o=Math.floor(i.x/16),l=Math.floor(i.z/16),a=Math.floor(s.x/16),v=Math.floor(s.z/16);return Math.abs(a-o)<=t&&Math.abs(v-l)<=t}'),
     true,
   );
-  assert.equal(patched.includes('(this._rawCols??=new Map).set(`${e},${t}`,r)'), true);
+  assert.equal(patched.includes('(this._rawCols??=new Map).set(`${e},${t}`,{raw:r,parsed:null,done:new Set})'), true);
+  assert.equal(patched.includes('_ensureSec(e,o,t)'), true);
   assert.equal(patched.includes('i?.data.delete(k),this.queuedChunks.delete(k),this.removeColumn(s,o)'), true);
   assert.equal(patched.includes('if(t&&!this.loadedChunks[`${Math.floor(e.x/16)*16},${Math.floor(e.z/16)*16}`])return;'), true);
 });

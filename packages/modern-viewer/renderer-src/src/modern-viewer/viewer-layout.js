@@ -106,6 +106,7 @@ export function installViewerLayout({document, window, photo = false, overlay = 
     move(document.querySelector('.corti-view-switch'), views);
     move(document.querySelector('.dungeon-camera-controls'), camera);
     move(document.querySelector('.viewer-camera-settings'), camera);
+    move(document.querySelector('.viewer-godview-settings'), camera);
     for (const selector of ['.corti-chat', '.native-agent-status', '.native-console-diagnostics', '.native-target-panel', '#corti-inventory-toggle', '#corti-night-vision-toggle',
         '#corti-sound-toggle', '#corti-music-toggle', '.viewer-audio-controls', '.viewer-quality-settings', '.viewer-appearance-settings', '.viewer-play-controls', '.viewer-agent-views']) move(document.querySelector(selector), tools);
     // Re-append the persistent controls after late-created chat/camera modules.

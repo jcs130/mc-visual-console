@@ -42,48 +42,71 @@ function cortiPresentationToast(event) {
   setTimeout(() => row.remove(), event.kind === 'achievement' ? 7_000 : 5_000);
 }
 
+let cortiLastEffectsSig = '';
+let cortiLastNauseaValue = '';
+let cortiLastPoisoned = null;
+let cortiHadCooldownOverlays = false;
+
 function cortiPresentationEffectsRender() {
-  cortiEffectsRoot?.replaceChildren();
   const now = Date.now();
   let poisoned = false;
   let nauseaStrength = 0;
+  const active = [];
   for (const [id, effect] of cortiPresentationEffects) {
     if (effect.until <= now) { cortiPresentationEffects.delete(id); continue; }
     if (effect.name === 'poison') poisoned = true;
     if (effect.name === 'nausea') {
       nauseaStrength = Math.min(1, (now - effect.startedAt) / 1500, (effect.until - now) / 1500);
     }
-    if (!cortiEffectsRoot) continue;
-    const row = document.createElement('div');
-    row.className = 'corti-effect';
-    row.dataset.type = effect.type === 'bad' ? 'bad' : 'good';
-    if (effect.name === 'poison') {
-      row.style.borderColor = '#a7df65';
-      row.style.background = '#26411ae8';
-      row.style.boxShadow = '0 0 12px #82c943bb';
-    }
-    const icon = document.createElement('img');
-    icon.alt = '';
-    icon.src = `/textures/mob_effect/${effect.name}.png`;
-    icon.onerror = () => { icon.hidden = true; };
-    const label = document.createElement('span');
-    const title = effect.name === 'poison' ? '中毒' : effect.name === 'nausea' ? '反胃（眩晕）' : effect.title;
-    label.textContent = `${title}${effect.amplifier > 0 ? ` ${effect.amplifier + 1}` : ''}`;
-    const time = document.createElement('small');
     const left = Math.ceil((effect.until - now) / 1000);
-    time.textContent = left > 3600 ? '∞' : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
-    row.append(icon, label, time);
-    cortiEffectsRoot.append(row);
+    active.push({ effect, left });
   }
-  cortiSetHudPoisoned(poisoned);
-  document.body.classList.toggle('corti-has-nausea', nauseaStrength > 0);
-  document.body.style.setProperty('--mc-viewer-nausea-strength', String(nauseaStrength));
-  cortiStatusVignette?.classList.toggle('is-nauseated', nauseaStrength > 0);
+  const sig = active.map(({ effect, left }) => `${effect.name}:${effect.type}:${effect.amplifier}:${left > 3600 ? 'inf' : left}`).join('|');
+  if (sig !== cortiLastEffectsSig) {
+    cortiLastEffectsSig = sig;
+    cortiEffectsRoot?.replaceChildren();
+    if (cortiEffectsRoot) {
+      for (const { effect, left } of active) {
+        const row = document.createElement('div');
+        row.className = 'corti-effect';
+        row.dataset.type = effect.type === 'bad' ? 'bad' : 'good';
+        if (effect.name === 'poison') {
+          row.style.borderColor = '#a7df65';
+          row.style.background = '#26411ae8';
+          row.style.boxShadow = '0 0 12px #82c943bb';
+        }
+        const icon = document.createElement('img');
+        icon.alt = '';
+        icon.src = `/textures/mob_effect/${effect.name}.png`;
+        icon.onerror = () => { icon.hidden = true; };
+        const label = document.createElement('span');
+        const title = effect.name === 'poison' ? '中毒' : effect.name === 'nausea' ? '反胃（眩晕）' : effect.title;
+        label.textContent = `${title}${effect.amplifier > 0 ? ` ${effect.amplifier + 1}` : ''}`;
+        const time = document.createElement('small');
+        time.textContent = left > 3600 ? '∞' : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+        row.append(icon, label, time);
+        cortiEffectsRoot.append(row);
+      }
+    }
+  }
+  if (poisoned !== cortiLastPoisoned) {
+    cortiLastPoisoned = poisoned;
+    cortiSetHudPoisoned(poisoned);
+  }
+  const nauseaText = String(nauseaStrength);
+  if (nauseaText !== cortiLastNauseaValue) {
+    cortiLastNauseaValue = nauseaText;
+    document.body.classList.toggle('corti-has-nausea', nauseaStrength > 0);
+    document.body.style.setProperty('--mc-viewer-nausea-strength', nauseaText);
+    cortiStatusVignette?.classList.toggle('is-nauseated', nauseaStrength > 0);
+  }
 }
 
 function cortiPresentationCooldownsRender() {
+  if (cortiPresentationCooldowns.size === 0 && !cortiHadCooldownOverlays) return;
   const now = Date.now();
   const slots = document.querySelectorAll('#corti-survival .corti-slot');
+  let anyActive = false;
   for (let i = 0; i < slots.length; i++) {
     const itemId = pendingAvatarState?.hotbar?.[i]?.item?.type;
     const cooldown = cortiPresentationCooldowns.get(itemId);
@@ -93,11 +116,13 @@ function cortiPresentationCooldownsRender() {
       if (cooldown) cortiPresentationCooldowns.delete(itemId);
       continue;
     }
+    anyActive = true;
     const mask = overlay || document.createElement('div');
     mask.className = 'corti-cooldown';
     mask.style.height = `${Math.round((cooldown.until - now) / cooldown.duration * 100)}%`;
     if (!overlay) slots[i].append(mask);
   }
+  cortiHadCooldownOverlays = anyActive;
 }
 
 let cortiSidebarFromDisplayAt = 0;

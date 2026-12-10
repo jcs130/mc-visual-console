@@ -27,8 +27,28 @@ export class RoomCoverCache {
   }
 
   ingestColumn(x, z, json) {
-    const { minY, sections } = JSON.parse(json);
-    this.columns.set(columnKey(x, z), { minY, sections, decoded: new Map() });
+    this.columns.set(columnKey(x, z), {
+      raw: typeof json === "string" ? json : null,
+      parsed: json && typeof json === "object" ? json : null,
+      decoded: new Map(),
+    });
+    this.revision++;
+  }
+
+  getParsedColumn(x, z, equivalentRaw = undefined) {
+    const column = this.columns.get(columnKey(x, z));
+    if (!column) return null;
+    if (equivalentRaw !== undefined && (typeof equivalentRaw !== "string" || column.raw !== equivalentRaw)) return null;
+    if (!column.parsed && column.raw) {
+      column.parsed = JSON.parse(column.raw);
+      column.raw = null;
+    }
+    return column.parsed;
+  }
+
+  clear() {
+    if (!this.columns.size) return;
+    this.columns.clear();
     this.revision++;
   }
 
@@ -39,9 +59,11 @@ export class RoomCoverCache {
   sectionAt(x, y, z) {
     const column = this.columns.get(columnKey(x, z));
     if (!column) return null;
-    const index = Math.floor((y - column.minY) / 16);
-    if (index < 0 || index >= column.sections.length || column.sections[index] == null) return null;
-    if (!column.decoded.has(index)) column.decoded.set(index, this.Section.fromJson(column.sections[index]));
+    const parsed = this.getParsedColumn(x, z);
+    if (!parsed || !Array.isArray(parsed.sections)) return null;
+    const index = Math.floor((y - parsed.minY) / 16);
+    if (index < 0 || index >= parsed.sections.length || parsed.sections[index] == null) return null;
+    if (!column.decoded.has(index)) column.decoded.set(index, this.Section.fromJson(parsed.sections[index]));
     return column.decoded.get(index);
   }
 

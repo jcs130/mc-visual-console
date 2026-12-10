@@ -39,6 +39,21 @@ test('replacement chunks, block changes and negative heights cannot leave stale 
   assert.equal(cache.isSolidBlock(2, -65, 2), false);
 });
 
+test('shared lazy column parsing never substitutes a different packet or a cleared world', () => {
+  const cache = new RoomCoverCache(version);
+  const air = new Chunk();
+  const stone = new Chunk();
+  stone.setBlockStateId({ x: 1, y: 64, z: 1 }, state('stone'));
+  const current = stone.toJson();
+  cache.ingestColumn(0, 0, current);
+  assert.equal(cache.getParsedColumn(0, 0, air.toJson()), null);
+  assert.ok(cache.getParsedColumn(0, 0, current));
+  assert.equal(cache.isSolidBlock(1, 64, 1), true);
+  cache.clear();
+  assert.equal(cache.getParsedColumn(0, 0), null);
+  assert.equal(cache.isSolidBlock(1, 64, 1), false);
+});
+
 test('fluids and plants do not count as roofs', () => {
   const cache = new RoomCoverCache(version);
   cache.ingestColumn(0, 0, new Chunk().toJson());
