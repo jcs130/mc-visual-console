@@ -41,7 +41,8 @@ function fixture(search = '') {
     MutationObserver: class { observe() {} disconnect() {} },
   });
   return {
-    get badge() { return rail.badge; },
+    get badge() { return body.badge; },
+    get railBadge() { return rail.badge; },
     window, listeners, timers,
     async poll() {
       const [id, tick] = [...timers].find(([, item]) => item.delay === 3000);
@@ -56,6 +57,7 @@ test('scopes the endpoint to the current health response through change, disconn
   const f = fixture();
   await settle();
   assert.equal(f.badge.hidden, false);
+  assert.equal(f.railBadge, undefined);
   assert.deepEqual([...f.badge.children].map(el => el.textContent), ['小鱼的 TIG', 'play.example:42539']);
 
   f.window.fetch = async () => response({ address: '2001:db8::1', port: 25565 });
@@ -111,4 +113,6 @@ test('skips photo and clean query modes and respects live clean mode styling', (
     assert.equal(f.badge, undefined);
   }
   assert.match(css, /data-viewer-clean=true[^}]+display:none/u);
+  assert.match(css, /left:50%;transform:translateX\(-50%\)/u);
+  assert.match(css, /#viewer-server-join code\{[^}]*22px/u);
 });

@@ -1012,8 +1012,11 @@ function cortiDrawMinimap() {
   const centerX = Number.isFinite(position?.x) ? position.x : data.centerX + .5;
   const centerZ = Number.isFinite(position?.z) ? position.z : data.centerZ + .5;
   const yawQ = Math.round((Number(cortiPanelAvatar?.entity?.yaw) || 0) * 20);
-  const sig = `${cortiMapRevision}:${Math.round(centerX * 4)},${Math.round(centerZ * 4)}:${yawQ}:${entityCache.size}`;
+  const nowMap = performance.now();
+  const sig = `${cortiMapRevision}:${Math.round(centerX * 2)},${Math.round(centerZ * 2)}:${Math.round(yawQ / 2)}:${entityCache.size}`;
   if (sig === cortiLastMapSig) return;
+  if (nowMap - (cortiDrawMinimap._lastAt || 0) < 125) return;
+  cortiDrawMinimap._lastAt = nowMap;
   cortiLastMapSig = sig;
   const size = data.radius * 2 + 1;
   const tile = canvas.width / size;
@@ -1057,10 +1060,7 @@ function cortiDrawMinimap() {
   ctx.fillStyle = '#f7f5df';
   ctx.font = 'bold 12px system-ui';
   ctx.textAlign = 'center';
-  ctx.shadowColor = '#102029';
-  ctx.shadowBlur = 4;
   ctx.fillText('北', canvas.width / 2, 13);
-  ctx.shadowBlur = 0;
   const caption = document.querySelector('[data-map-caption]');
   if (caption) caption.textContent = `${dimensionLabel(data.dimension)} · ${Math.floor(position?.x ?? data.centerX)}, ${Math.floor(position?.z ?? data.centerZ)} · 简图`;
 }

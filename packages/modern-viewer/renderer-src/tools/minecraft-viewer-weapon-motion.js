@@ -356,17 +356,26 @@ function cortiUpdateWeaponGlint(holding, now) {
 function cortiUpdateWorldEquipmentGlint(scene, entity, now) {
   const equipment = entity?.equipment;
   if (!Array.isArray(equipment)) return;
+  const mainEnc = equipment[0]?.enchanted === true;
+  const offEnc = equipment[1]?.enchanted === true;
+  if (!mainEnc && !offEnc) return;
   const isPlayer = String(entity?.name || '').replace(/^minecraft:/, '') === 'player';
-  for (const [hand, index] of [['right', 0], ['left', 1]]) {
+  const cache = (scene.userData.cortiGlintCache ??= {});
+  for (const [hand, index, active] of [['right', 0, mainEnc], ['left', 1, offEnc]]) {
+    if (!active) continue;
     const item = equipment[index];
-    if (item?.enchanted !== true) continue;
-    let attached = null;
     const rendererHand = isPlayer ? hand : hand === 'right' ? 'left' : 'right';
-    scene.traverse(child => {
-      if (child.name === `custom_item_${rendererHand}` && !attached) attached = child;
-      if (isPlayer && hand === 'left' && child.name === 'corti-shield') attached = child;
-    });
-    if (attached) cortiUpdateWeaponGlint({ holdingBlock: attached,
+    let entry = cache[hand];
+    if (!entry || !entry.node?.parent || (now - entry.at >= 500)) {
+      let attached = null;
+      scene.traverse(child => {
+        if (child.name === `custom_item_${rendererHand}` && !attached) attached = child;
+        if (isPlayer && hand === 'left' && child.name === 'corti-shield') attached = child;
+      });
+      entry = { node: attached, at: now };
+      cache[hand] = entry;
+    }
+    if (entry.node) cortiUpdateWeaponGlint({ holdingBlock: entry.node,
       lastHeldItem: { name: item?.name, fullItem: item } }, now);
   }
 }

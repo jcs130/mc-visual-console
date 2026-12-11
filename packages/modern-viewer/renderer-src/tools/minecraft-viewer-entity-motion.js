@@ -191,22 +191,35 @@ function cortiBowTexture(name) {
 
 // Prismarine mob rigs are commonly authored in 16 model units per block.
 // Child item quads use block units, so compensate for the parent's world scale.
+let cortiItemScaleScratch = null;
 function cortiItemUnits(parent) {
-  const scale = parent.getWorldScale(new globalThis.THREE.Vector3());
+  cortiItemScaleScratch ??= new globalThis.THREE.Vector3();
+  const scale = parent.getWorldScale(cortiItemScaleScratch);
   const value = Math.max(Math.abs(scale.x), Math.abs(scale.y), Math.abs(scale.z));
   return Number.isFinite(value) && value > .001 ? 1 / value : 1;
 }
 
 // minecraft-renderer mounts a non-player's main-hand item on its left arm at
-// the shoulder. Keep its actual 1.20.6 item model, but move the group to the
-// wrist of the arm that owns the equipment slot. The model's parent may be
-// recreated whenever an equipment packet arrives, so this runs each frame.
-function cortiAttachMobNativeItem(model, motion, side, gripScale = 1) {
-  const item = model.getObjectByName('custom_item_' + side);
+// the shoulder. Cache the item node & unit scale per side (re-probing at most
+// every 400ms or on child count change) to avoid per-frame getObjectByName +
+// full updateWorldMatrix traversals across every mob in the scene.
+function cortiAttachMobNativeItem(model, motion, side, gripScale = 1, now = 0) {
   const arm = motion.parts.get(`${side}arm`)?.[0]?.object;
-  if (!item || !arm) return item;
+  if (!arm) return null;
+  const cache = (motion.nativeItems ??= {});
+  let slot = cache[side];
+  const childCount = model.children.length + arm.children.length;
+  const stale = !slot || slot.childCount !== childCount || (now && now - slot.checkedAt >= 400) || (slot.item && !slot.item.parent);
+  if (stale) {
+    const item = model.getObjectByName('custom_item_' + side) ?? arm.getObjectByName('custom_item_' + side);
+    const units = item ? cortiItemUnits(arm) : (slot?.units ?? 1);
+    slot = { item: item || null, units, childCount, checkedAt: now || performance.now() };
+    cache[side] = slot;
+  }
+  const item = slot.item;
+  if (!item) return null;
   if (item.parent !== arm) arm.add(item);
-  const units = cortiItemUnits(arm);
+  const units = slot.units;
   item.position.set((side === 'right' ? -.02 : .02) * gripScale * units,
     -.59 * gripScale * units, -.10 * gripScale * units);
   return item;
@@ -525,8 +538,8 @@ function cortiAnimateWorldEntities(now) {
       const gripScale = cortiMobGripScale(entity, name);
       const side = entity.mainArm === 'left' || (entity.mainArm !== 'right' && (Number(cortiMobMetadata(entity, 15)) & 2)) ? 'left' : 'right';
       const offSide = side === 'right' ? 'left' : 'right';
-      const nativeMain = cortiAttachMobNativeItem(model, motion, side, gripScale);
-      const nativeOff = cortiAttachMobNativeItem(model, motion, offSide, gripScale);
+      const nativeMain = cortiAttachMobNativeItem(model, motion, side, gripScale, now);
+      const nativeOff = cortiAttachMobNativeItem(model, motion, offSide, gripScale, now);
       if (cortiRangedMobNames.has(name) && (weapon === 'bow' || weapon === 'crossbow')) {
         const ranged = cortiRangedVisual(model, motion, weapon, side);
         if (nativeOff) nativeOff.visible = true;
