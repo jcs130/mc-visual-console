@@ -74,8 +74,18 @@ export function createViewerAppearanceBridge(bot, {now=Date.now}={}) {
   const snapshot=()=>{expire();return Array.from(records.values()).map(binding).filter(Boolean);};
   return {snapshot,subscribeSocket(socket){
     if(disposed)throw Error('viewer_appearance_disposed');
-    const fn=(name,row)=>socket.emit(name,row);listeners.add(fn);
-    socket.emit('appearanceReset',{schemaVersion:1});for(const row of snapshot()){const bundle=assets.get(row.assetSha256);if(bundle)socket.emit('appearanceAsset',bundle);socket.emit('appearanceState',row);motion.send(row);assets.request(row);}
+    const sentAssets=new Set();
+    const fn=(name,row)=>{
+      if(name==='appearanceReset'){sentAssets.clear();socket.emit(name,row);return;}
+      if(name==='appearanceAsset'){
+        const sha=typeof row?.assetSha256==='string'?row.assetSha256:'';
+        if(sha && sentAssets.has(sha))return;
+        if(sha)sentAssets.add(sha);
+      }
+      socket.emit(name,row);
+    };
+    listeners.add(fn);
+    fn('appearanceReset',{schemaVersion:1});for(const row of snapshot()){const bundle=assets.get(row.assetSha256);if(bundle)fn('appearanceAsset',bundle);fn('appearanceState',row);motion.send(row);assets.request(row);}
     return()=>listeners.delete(fn);
   },dispose(){if(disposed)return;disposed=true;assets.dispose();motion.dispose();clearInterval(timer);bot._client.off('custom_payload',payload);bot.off('entitySpawn',tracked);bot.off('entityGone',gone);bot.off('login',reset);bot.off('login',register);bot.off('spawn',register);bot.off('respawn',reset);bot.off('end',reset);records.clear();listeners.clear();}};
 }
