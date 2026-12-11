@@ -51,6 +51,7 @@ let cortiCombatTimer = null;
 let cortiInventoryPlayerPreview = null;
 let cortiViewerSessionKey = null;
 let cortiViewerSessionAt = 0;
+let cortiViewerSessionMode = null;
 
 function cortiResetViewerPanels(clearSubject = false) {
   cortiCancelInventoryPreview(false);
@@ -286,6 +287,7 @@ function cortiInstallPanels(socket) {
   });
   socket.on('viewerSession', (state) => {
     cortiViewerSessionAt = Date.now();
+    cortiViewerSessionMode = typeof state?.mode === 'string' ? state.mode : null;
     const key = state?.attached ? `${state.playerUuid}:${state.entityId}:${state.worldUuid}` : '';
     if (key !== cortiViewerSessionKey || !state?.attached) cortiResetViewerPanels(true);
     cortiViewerSessionKey = key;
@@ -294,12 +296,17 @@ function cortiInstallPanels(socket) {
     }
     document.body.dataset.observedPlayer = state?.attached ? state.playerName : '';
   });
+  for (const keepalive of ['avatarState', 'skillsState', 'observerState']) {
+    socket.on(keepalive, () => {
+      if (cortiViewerSessionAt) cortiViewerSessionAt = Date.now();
+    });
+  }
   socket.on('inventoryPreview', cortiInventoryPreview);
   for (const name of ['disconnect', 'viewerReset']) socket.on(name, () => {
     if (typeof perceptionGrid !== 'undefined') perceptionGrid?.clear();
     if (typeof overviewMemory !== 'undefined') overviewMemory.clear();
     cortiResetViewerPanels(true);
-    cortiViewerSessionKey = null; cortiViewerSessionAt = 0;
+    cortiViewerSessionKey = null; cortiViewerSessionAt = 0; cortiViewerSessionMode = null;
   });
   window.addEventListener('pagehide', (event) => {
     cortiCancelInventoryPreview();
@@ -381,8 +388,8 @@ function cortiInstallPanels(socket) {
   });
   setInterval(cortiUpdateAbilityIcons, 200);
   const sessionTimer = setInterval(() => {
-    if (cortiViewerSessionAt && Date.now() - cortiViewerSessionAt > 12_000) {
-      cortiViewerSessionAt = 0; cortiResetViewerPanels(true);
+    if (cortiViewerSessionMode === 'observer' && cortiViewerSessionAt && Date.now() - cortiViewerSessionAt > 12_000) {
+      cortiViewerSessionAt = 0; cortiViewerSessionMode = null; cortiResetViewerPanels(true);
       const hud = document.getElementById('corti-survival'); if (hud) hud.hidden = true;
     }
   }, 1000);
