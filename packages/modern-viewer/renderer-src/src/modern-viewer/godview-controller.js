@@ -50,6 +50,12 @@ function sanitizeBuilding(raw) {
   ];
   const cursor = Number.isFinite(raw.cursor) ? Math.max(0, Math.floor(raw.cursor)) : null;
   const total = Number.isFinite(raw.total) && raw.total > 0 ? Math.floor(raw.total) : null;
+  const matchedCells = Number.isFinite(raw.matchedCells) ? Math.max(0, Math.floor(raw.matchedCells)) : null;
+  const totalCells = Number.isFinite(raw.totalCells) && raw.totalCells > 0 ? Math.floor(raw.totalCells) : null;
+  const explicitPct = Number.isFinite(raw.pct) ? Math.max(0, Math.min(100, Math.round(raw.pct))) : null;
+  const fallbackPct = cursor !== null && total
+    ? (cursor >= total ? 100 : Math.min(99, Math.max(0, Math.round((cursor / total) * 100))))
+    : null;
   return {
     key,
     name: typeof raw.name === 'string' && raw.name.trim() ? raw.name.trim().slice(0, 36) : key,
@@ -58,7 +64,10 @@ function sanitizeBuilding(raw) {
     center,
     cursor,
     total,
-    pct: cursor !== null && total ? Math.min(100, Math.round((cursor / total) * 100)) : null,
+    matchedCells,
+    totalCells,
+    active: raw.active === true,
+    pct: explicitPct !== null ? explicitPct : fallbackPct,
   };
 }
 
@@ -201,6 +210,7 @@ export function installGodViewController({
     try { window.localStorage?.setItem(STORAGE_KEY, JSON.stringify(prefs)); } catch {}
   }
 
+  let lastAutoKey = null;
   function resolveActiveBuilding(playerPos) {
     const now = Date.now();
     if (showcaseOverride && (!showcaseOverride.expiresAt || showcaseOverride.expiresAt > now)) {
@@ -213,15 +223,42 @@ export function installGodViewController({
       if (exact) return exact;
     }
     if (!buildings.length || !playerPos) return null;
+    const distOf = (b) => Math.hypot(b.center[0] - playerPos.x, b.center[2] - playerPos.z);
+    // 1. 优先锁定当前活跃在建蓝图（96 格内），防止去补给箱拿料时自动跳到旁边旧房造成「来回切蓝图」错觉。
+    let activePick = null;
+    let activeDist = Infinity;
+    for (const b of buildings) {
+      if (!b.active) continue;
+      const d = distOf(b);
+      if (d <= Math.max(96, maxRadius) && d < activeDist) {
+        activeDist = d;
+        activePick = b;
+      }
+    }
+    if (activePick) {
+      lastAutoKey = activePick.key;
+      return activePick;
+    }
+    // 2. 否则按距离最近挑选，并保留 12 格滞后防边界来回抖动。
     let nearest = null;
     let bestDist = Infinity;
     for (const b of buildings) {
-      const d = Math.hypot(b.center[0] - playerPos.x, b.center[2] - playerPos.z);
+      const d = distOf(b);
       if (d <= Math.max(64, maxRadius) && d < bestDist) {
         bestDist = d;
         nearest = b;
       }
     }
+    if (lastAutoKey && nearest && lastAutoKey !== nearest.key) {
+      const prev = buildings.find((b) => b.key === lastAutoKey);
+      if (prev) {
+        const prevDist = distOf(prev);
+        if (prevDist <= Math.max(64, maxRadius) && prevDist <= bestDist + 12) {
+          return prev;
+        }
+      }
+    }
+    lastAutoKey = nearest?.key ?? null;
     return nearest;
   }
 
@@ -512,11 +549,12 @@ export function installGodViewController({
       opt.textContent = text;
       targetSelect.append(opt);
     };
-    addOpt('auto', buildings.length ? `自动聚焦最近建筑 (${buildings.length} 处)` : '自动聚焦（暂无蓝图，跟随主角）');
+    addOpt('auto', buildings.length ? `自动聚焦在建/最近建筑 (${buildings.length} 处)` : '自动聚焦（暂无蓝图，跟随主角）');
     addOpt('self', '跟随主角（高空俯瞰）');
     for (const b of buildings) {
       const pct = b.pct !== null ? ` · ${b.pct}%` : '';
-      addOpt(b.key, `${b.name} (${b.size.join('×')}${pct})`);
+      const tag = b.active ? ' [在建]' : '';
+      addOpt(b.key, `${b.name}${tag} (${b.size.join('×')}${pct})`);
     }
     targetSelect.value = [...targetSelect.options].some((o) => o.value === prev) ? prev : 'auto';
   }
@@ -973,6 +1011,7 @@ export function installGodViewController({
 
   function resetScene() {
     showcaseOverride = null;
+    lastAutoKey = null;
     smoothTarget = null;
     smoothDistance = null;
     smoothElevation = null;
@@ -1023,19 +1062,24 @@ export function installGodViewController({
       return true;
     },
     clearRehearsal,
-    getState: () => ({
-      preset: prefs.preset,
-      azimuthDeg: prefs.azimuthDeg,
-      elevationDeg: prefs.elevationDeg,
-      distance: smoothDistance ?? prefs.distance,
-      fov: prefs.fov,
-      paused,
-      showBounds: prefs.showBounds,
-      buildings: buildings.length,
-      rehearsalActive: Boolean(liveRehearsal),
-      rehearsalStep: liveRehearsal ? Math.floor(liveRehearsal.stepFloat) : null,
-      rehearsalTotal: liveRehearsal ? liveRehearsal.ctrl.totalSteps : null,
-    }),
+    getState: () => {
+      const active = resolveActiveBuilding(getPlayerPosition());
+      return {
+        preset: prefs.preset,
+        azimuthDeg: prefs.azimuthDeg,
+        elevationDeg: prefs.elevationDeg,
+        distance: smoothDistance ?? prefs.distance,
+        fov: prefs.fov,
+        paused,
+        showBounds: prefs.showBounds,
+        buildings: buildings.length,
+        activeBuildingKey: active?.key ?? null,
+        activeBuildingPct: active?.pct ?? null,
+        rehearsalActive: Boolean(liveRehearsal),
+        rehearsalStep: liveRehearsal ? Math.floor(liveRehearsal.stepFloat) : null,
+        rehearsalTotal: liveRehearsal ? liveRehearsal.ctrl.totalSteps : null,
+      };
+    },
     dispose,
   };
 }
