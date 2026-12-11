@@ -26,10 +26,13 @@ export function setChunkDiagnosticsPreference(storage, enabled) {
  * whole grid is meshed, or when every received chunk is meshed and no section
  * is waiting (the server may simply not send the outermost ring).
  */
-export function viewerLoadStatus({ connected = true, grid = 81, pendingNear = 0, received = 0, meshed = 0, sectionsWaiting = 0, animation = null } = {}) {
+export function viewerLoadStatus({ connected = true, grid = 81, pendingNear = 0, renderedNear = null, received = 0, meshed = 0, sectionsWaiting = 0, animation = null } = {}) {
   if (!connected) return { text: '画面未连接 · 正在重试', settled: false };
   const total = Math.max(1, Math.floor(grid));
-  const synced = Math.max(0, Math.min(total, total - Math.max(0, pendingNear)));
+  const finishedNear = Math.max(0, Math.min(total, total - Math.max(0, pendingNear)));
+  const synced = Number.isFinite(renderedNear)
+    ? Math.max(finishedNear, Math.min(total, Math.floor(renderedNear)))
+    : finishedNear;
   const chunksReady = received > 0 && (pendingNear <= 0 || (meshed >= received && sectionsWaiting <= 0));
   const parts = [chunksReady ? '画面就绪' : '画面加载中', received > 0 ? `已同步 ${synced}/${total} 区块` : '等待区块'];
   let animationReady = false;

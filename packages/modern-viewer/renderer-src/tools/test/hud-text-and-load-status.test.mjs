@@ -73,7 +73,11 @@ test('default status line is one short Chinese line with a stable grid denominat
   assert.equal(edge.settled, true); assert.match(edge.text, /^画面就绪 · 已同步 49\/81 区块/);
   assert.equal(viewerLoadStatus({ grid: 81, received: 0, pendingNear: 81 }).text, '画面加载中 · 等待区块 · 动画准备中');
   assert.equal(viewerLoadStatus({ connected: false }).text, '画面未连接 · 正在重试');
-  for (const s of [loading, ready, edge]) { assert.doesNotMatch(s.text, /[A-Za-z]/); assert.doesNotMatch(s.text, /\n/); }
+  // Rendered visible columns progress smoothly even before every vertical sky section finishes.
+  const partialRendered = viewerLoadStatus({ grid: 81, received: 81, meshed: 0, pendingNear: 81, renderedNear: 64, sectionsWaiting: 120, animation: { loading: false, sprites: 63 } });
+  assert.equal(partialRendered.text, '画面加载中 · 已同步 64/81 区块 · 动画就绪');
+  assert.equal(partialRendered.settled, false);
+  for (const s of [loading, ready, edge, partialRendered]) { assert.doesNotMatch(s.text, /[A-Za-z]/); assert.doesNotMatch(s.text, /\n/); }
 });
 
 test('nametag text handed to the renderer is cleaned; cache identity untouched; empty hides the tag', async () => {

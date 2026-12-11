@@ -437,14 +437,19 @@ function updateLoadStatus() {
   loadStatusElement.hidden = showChunkDiagnostics;
   if (showChunkDiagnostics) return;
   const world = globalThis.world;
+  const grid = (renderDistance * 2 + 1) ** 2;
   const pending = latestPosition ? pendingChunkOrigins(latestPosition.pos, renderDistance, world?.finishedChunks) : [];
+  const unrendered = latestPosition
+    ? unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world?.loadedChunks, world?.finishedChunks, world?.sectionObjects)
+    : null;
   const status = viewerLoadStatus({
     connected: socket.connected,
-    grid: (renderDistance * 2 + 1) ** 2,
+    grid,
     received: Object.keys(world?.loadedChunks ?? {}).length,
     meshed: Object.keys(world?.finishedChunks ?? {}).length,
     sectionsWaiting: world?.sectionsWaiting?.size ?? 0,
-    pendingNear: latestPosition ? pending.length : (renderDistance * 2 + 1) ** 2,
+    pendingNear: latestPosition ? pending.length : grid,
+    renderedNear: unrendered ? Math.max(0, grid - unrendered.length) : null,
     animation: globalThis.atlasAnimationDiagnostics?.() ?? null,
   });
   if (loadStatusElement.textContent !== status.text) loadStatusElement.textContent = status.text;
