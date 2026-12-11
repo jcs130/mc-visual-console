@@ -274,7 +274,12 @@ let chunkDiagnosticsElement = null;
 let chunkDiagnosticsTimer = null;
 const chunkGuardGeometry = new BoxGeometry(16, 1, 16);
 const chunkGuardMaterial = new MeshBasicMaterial({
-  color: isDungeonView ? 0x253548 : 0x7592a8, side: DoubleSide, toneMapped: false,
+  color: isDungeonView ? 0x253548 : 0x7592a8,
+  side: DoubleSide,
+  toneMapped: false,
+  transparent: true,
+  opacity: isDungeonView ? 0.28 : 0.22,
+  depthWrite: false,
 });
 let chunkGuardRoot = null;
 let chunkGuardTimer = null;
@@ -321,7 +326,7 @@ function refreshChunkLoadingGuards() {
   const minY = Number.isFinite(bounds?.minY) ? bounds.minY : -64;
   const height = Number.isFinite(bounds?.worldHeight) ? bounds.worldHeight : 384;
   const wanted = new Set();
-  for (const { x, z } of unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionObjects)) {
+  for (const { x, z } of unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionObjects, world.chunkMeshManager?.legacyCullSections)) {
     const key = `${x},${z}`;
     wanted.add(key);
     let mesh = chunkLoadingGuards.get(key);
@@ -440,7 +445,7 @@ function updateLoadStatus() {
   const grid = (renderDistance * 2 + 1) ** 2;
   const pending = latestPosition ? pendingChunkOrigins(latestPosition.pos, renderDistance, world?.finishedChunks) : [];
   const unrendered = latestPosition
-    ? unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world?.loadedChunks, world?.finishedChunks, world?.sectionObjects)
+    ? unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world?.loadedChunks, world?.finishedChunks, world?.sectionObjects, world?.chunkMeshManager?.legacyCullSections)
     : null;
   const status = viewerLoadStatus({
     connected: socket.connected,
@@ -1189,8 +1194,19 @@ async function initializeRenderer(version) {
     if (isPhotoView) {
       globalThis.atlasAnimationDiagnostics = () => ({ skipped: 'photo-view' });
     } else {
-      globalThis.atlasAnimationDiagnostics=()=>({loading:true});
-      void installAtlasAnimations(globalThis.world,{onProgress:state=>{globalThis.atlasAnimationDiagnostics=()=>state;}}).then(animations=>{globalThis.atlasAnimationDiagnostics=()=>animations.stats();window.addEventListener('beforeunload',()=>animations.dispose(),{once:true});}).catch(error=>{globalThis.atlasAnimationDiagnostics=()=>({unavailable:String(error.message)});console.warn('Atlas animation unavailable:',error.message);});
+      globalThis.atlasAnimationDiagnostics = () => ({ loading: true, phase: 'deferred' });
+      const atlasStartTimer = setTimeout(() => {
+        if (globalThis.world?.disposed) return;
+        globalThis.atlasAnimationDiagnostics = () => ({ loading: true, phase: 'manifest' });
+        void installAtlasAnimations(globalThis.world, { onProgress: state => { globalThis.atlasAnimationDiagnostics = () => state; } }).then(animations => {
+          globalThis.atlasAnimationDiagnostics = () => animations.stats();
+          window.addEventListener('beforeunload', () => animations.dispose(), { once: true });
+        }).catch(error => {
+          globalThis.atlasAnimationDiagnostics = () => ({ unavailable: String(error.message) });
+          console.warn('Atlas animation unavailable:', error.message);
+        });
+      }, 1200);
+      window.addEventListener('pagehide', () => clearTimeout(atlasStartTimer), { once: true });
     }
     try { await loadItemAppearancePack(paperItemAppearances, { enabled: globalThis.itemAppearancePackAvailable !== false }); }
     catch (error) { paperItemAppearances.error=String(error.message); }

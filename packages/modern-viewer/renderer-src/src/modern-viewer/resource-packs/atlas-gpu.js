@@ -8,6 +8,28 @@ function bounded(promise, label, timeoutMs) {
   })]).finally(() => clearTimeout(timer));
 }
 
+export function resolveAtlasTarget(rowId, target, resources, dstImage) {
+  if (!target || !dstImage) return null;
+  const atlasJson = target.atlas === 'blocks' ? resources?.blocksAtlasJson : resources?.itemsAtlasJson;
+  if (!atlasJson?.textures) return target;
+  const bare = String(rowId ?? '').replace(/^minecraft:/, '');
+  const stripped = bare.replace(/^(?:block|item)\//, '');
+  const entry = atlasJson.textures[stripped] ?? atlasJson.textures[bare] ?? atlasJson.textures[rowId];
+  if (!entry || !Number.isFinite(entry.u) || !Number.isFinite(entry.v)) return null;
+  const atlasW = Number.isFinite(atlasJson.width) && atlasJson.width > 0 ? atlasJson.width : dstImage.width;
+  const atlasH = Number.isFinite(atlasJson.height) && atlasJson.height > 0 ? atlasJson.height : dstImage.height;
+  if (!Number.isFinite(atlasW) || !Number.isFinite(atlasH) || atlasW <= 0 || atlasH <= 0) return null;
+  const x = Math.round(entry.u * atlasW);
+  const y = Math.round(entry.v * atlasH);
+  const su = Number.isFinite(entry.su) && entry.su > 0 ? entry.su : atlasJson.suSv;
+  const sv = Number.isFinite(entry.sv) && entry.sv > 0 ? entry.sv : atlasJson.suSv;
+  const entryW = Number.isFinite(su) && su > 0 ? Math.round(su * atlasW) : target.width;
+  const entryH = Number.isFinite(sv) && sv > 0 ? Math.round(sv * atlasH) : target.height;
+  if (entryW < target.width || entryH < target.height) return null;
+  if (x < 0 || y < 0 || x + target.width > dstImage.width || y + target.height > dstImage.height) return null;
+  return { atlas: target.atlas, x, y, width: target.width, height: target.height };
+}
+
 export async function installAtlasAnimations(world, {
   fetcher = fetch, decodeImage = blob => createImageBitmap(blob, { premultiplyAlpha: 'none' }),
   createCanvas = () => document.createElement('canvas'), onProgress = () => {}, timeoutMs = 12000,
@@ -80,13 +102,34 @@ export async function installAtlasAnimations(world, {
       }
     }
   }
-  await Promise.all(Array.from({ length: Math.min(8, clock.rows.length) }, loadImages));
+  await Promise.all(Array.from({ length: Math.min(4, clock.rows.length) }, loadImages));
   progress.loading = false; progress.phase = 'ready'; publish();
-  const stats = { loading: false, sprites: sources.size, copies: 0, frames: 0, errors: progress.errors, lastError: progress.lastError };
+  const stats = { loading: false, sprites: sources.size, remapped: 0, skipped: 0, copies: 0, frames: 0, errors: progress.errors, lastError: progress.lastError };
   const previous = world.scene.onBeforeRender, start = performance.now();
   const region = new Box2(), position = new Vector2();
   const UPDATE_INTERVAL_MS = 100; // 10 Hz update cadence (keeps 20-tick/s animation speed while halving GPU uploads)
-  let lastAdvanceAt = -UPDATE_INTERVAL_MS, lastTick = -1, blocks, items;
+  let lastAdvanceAt = -UPDATE_INTERVAL_MS, lastTick = -1, blocks, items, blocksAtlasJson, itemsAtlasJson;
+  const resolvedTargets = new Map();
+  function refreshResolvedTargets(resources) {
+    resolvedTargets.clear();
+    let remapped = 0, skipped = 0;
+    for (const row of clock.rows) {
+      if (!sources.has(row.id)) continue;
+      for (const target of row.targets) {
+        const dst = target.atlas === 'blocks' ? blocks : items;
+        if (!dst?.image) continue;
+        const resolved = resolveAtlasTarget(row.id, target, resources, dst.image);
+        resolvedTargets.set(target, resolved);
+        if (resolved) {
+          if (resolved.x !== target.x || resolved.y !== target.y) remapped++;
+        } else {
+          skipped++;
+        }
+      }
+    }
+    stats.remapped = remapped;
+    stats.skipped = skipped;
+  }
   function uploadDirectBatch(gl, webglTex, dst, batch) {
     gl.bindTexture(gl.TEXTURE_2D, webglTex);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -114,8 +157,18 @@ export async function installAtlasAnimations(world, {
     if (tick === lastTick) return;
     lastAdvanceAt = now;
     lastTick = tick;
-    if (blocks !== world.material?.map || items !== world.itemsTexture) {
-      blocks = world.material?.map; items = world.itemsTexture;
+    const resources = world.resourcesManager?.currentResources ?? null;
+    if (
+      blocks !== world.material?.map ||
+      items !== world.itemsTexture ||
+      blocksAtlasJson !== resources?.blocksAtlasJson ||
+      itemsAtlasJson !== resources?.itemsAtlasJson
+    ) {
+      blocks = world.material?.map;
+      items = world.itemsTexture;
+      blocksAtlasJson = resources?.blocksAtlasJson;
+      itemsAtlasJson = resources?.itemsAtlasJson;
+      refreshResolvedTargets(resources);
       for (const row of clock.rows) row.last = null;
     }
     const copies = [], last = {};
@@ -123,14 +176,18 @@ export async function installAtlasAnimations(world, {
       if (!sources.has(copy.row.id)) return;
       const dst = copy.target.atlas === 'blocks' ? blocks : items;
       if (!dst?.image) return;
-      const { x, y, width, height } = copy.target;
+      const resolved = resolvedTargets.has(copy.target)
+        ? resolvedTargets.get(copy.target)
+        : resolveAtlasTarget(copy.row.id, copy.target, resources, dst.image);
+      if (!resolved) return;
+      const { x, y, width, height } = resolved;
       if (x + width > dst.image.width || y + height > dst.image.height) {
         const message = 'ANIMATION_DESTINATION_MISMATCH:' + copy.row.id;
         if (stats.lastError !== message) { stats.errors++; stats.lastError = message; }
         return;
       }
-      last[copy.target.atlas] = copies.length;
-      copies.push({ ...copy, dst });
+      last[resolved.atlas] = copies.length;
+      copies.push({ ...copy, target: resolved, dst });
     });
     if (copies.length === 0) return;
     const gl = world.renderer?.getContext?.();

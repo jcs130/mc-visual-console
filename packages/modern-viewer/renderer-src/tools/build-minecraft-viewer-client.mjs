@@ -6,6 +6,7 @@ import {patchRendererMemory} from './minecraft-viewer-memory-patch.mjs';
 import {assertViewerVersion} from '../host/viewer-version.mjs';
 import {viewerDataAlias} from './viewer-data-alias.mjs';
 import {withViewerMissingMaterial} from './viewer-missing-material.mjs';
+import {withJava26_2CompatibleBlockModels} from './viewer-java26-2-models.mjs';
 import {withOriginalBlockEntityModels} from './viewer-original-block-entities.mjs';
 import {withIntentionalEmptyModels} from './viewer-empty-models.mjs';
 import {originalArmorTextures} from './viewer-armor-textures.mjs';
@@ -298,7 +299,7 @@ const buildResult = await build({
         return replacements[file] ? { path: path.join(renderAssets, replacements[file]) } : undefined
       })
       context.onLoad({ filter: /[\\/]render-assets[\\/]blockStatesModels\.json$/ }, async ({ path: file }) => ({
-        contents: JSON.stringify(withViewerMissingMaterial(withIntentionalEmptyModels(await withOriginalBlockEntityModels(normalizeUntintedLeafModels(JSON.parse(await readFile(file, 'utf8'))), version),version,{originalBanners:true}))),
+        contents: JSON.stringify(withViewerMissingMaterial(withJava26_2CompatibleBlockModels(withIntentionalEmptyModels(await withOriginalBlockEntityModels(normalizeUntintedLeafModels(JSON.parse(await readFile(file, 'utf8'))), version),version,{originalBanners:true}), version))),
         loader: 'json',
       }))
       context.onResolve({ filter: /^valtio\/utils$/ }, () => ({ path: path.join(sourceRoot, 'src', 'modern-viewer', 'valtio-utils-shim.js') }))

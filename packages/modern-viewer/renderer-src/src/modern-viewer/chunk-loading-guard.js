@@ -13,25 +13,32 @@ export function pendingChunkOrigins(center, distance, finishedChunks) {
   return result;
 }
 
-function collectRenderedColumns(sectionObjects) {
-  const rendered = new Set();
-  if (!sectionObjects || typeof sectionObjects !== 'object') return rendered;
-  for (const sectionKey of Object.keys(sectionObjects)) {
+function addSectionKeys(rendered, source) {
+  if (!source || typeof source !== 'object') return;
+  const keys = typeof source.keys === 'function' ? source.keys() : Object.keys(source);
+  for (const sectionKey of keys) {
+    if (typeof sectionKey !== 'string') continue;
     const first = sectionKey.indexOf(',');
     const last = sectionKey.lastIndexOf(',');
     if (first > 0 && last > first) {
       rendered.add(`${sectionKey.slice(0, first)},${sectionKey.slice(last + 1)}`);
     }
   }
+}
+
+function collectRenderedColumns(sectionObjects, extraRenderedSections = null) {
+  const rendered = new Set();
+  addSectionKeys(rendered, sectionObjects);
+  addSectionKeys(rendered, extraRenderedSections);
   return rendered;
 }
 
-export function unrenderedGuardChunkOrigins(center, distance, loadedChunks, finishedChunks, sectionObjects) {
+export function unrenderedGuardChunkOrigins(center, distance, loadedChunks, finishedChunks, sectionObjects, extraRenderedSections = null) {
   if (!center || !Number.isFinite(center.x) || !Number.isFinite(center.z) || !Number.isFinite(distance) || distance < 0) return [];
   const radius = Math.min(MAX_REPAIR_RADIUS, Math.floor(distance));
   const cx = Math.floor(center.x / 16);
   const cz = Math.floor(center.z / 16);
-  const renderedColumns = collectRenderedColumns(sectionObjects);
+  const renderedColumns = collectRenderedColumns(sectionObjects, extraRenderedSections);
   const result = [];
   for (let dx = -radius; dx <= radius; dx++) {
     for (let dz = -radius; dz <= radius; dz++) {
