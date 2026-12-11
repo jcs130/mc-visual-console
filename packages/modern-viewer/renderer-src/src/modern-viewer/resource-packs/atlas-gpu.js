@@ -44,7 +44,13 @@ export async function installAtlasAnimations(world, {
     return response;
   };
   publish();
-  const spec = globalThis.bundledAtlasAnimationManifest ?? await (await get('/atlas-animations.json')).json();
+  const bundled = globalThis.bundledAtlasAnimationManifest;
+  const spec = bundled === null
+    ? { schemaVersion: 1, sprites: [] }
+    : (bundled ?? await get('/atlas-animations.json').then(r => r.json()).catch(err => {
+        if (String(err?.message ?? err).includes('ATLAS_HTTP_404')) return { schemaVersion: 1, sprites: [] };
+        throw err;
+      }));
   if (spec.schemaVersion !== 1) throw Error('ATLAS_ANIMATION_SCHEMA');
   const clock = new AtlasAnimationClock(spec.sprites);
   progress.phase = 'images';

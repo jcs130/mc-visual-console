@@ -363,9 +363,9 @@ to{opacity:0}
 @media(max-width:700px){.corti-tactical-legend{top:49px;flex-direction:column;gap:3px;max-width:52vw}
 .corti-tactical-legend span{font-size:10px;padding:3px 6px}
 }
-.corti-boss-bars{position:fixed;z-index:7;top:12px;left:50%;transform:translateX(-50%);width:min(360px,36vw);min-width:200px;display:grid;gap:5px;pointer-events:none}
-.corti-boss-bar{padding:2px 5px 4px;border:1px solid #30243fbd;border-radius:5px;background:#100f22bd;box-shadow:0 2px 8px #0008}
-.corti-boss-title{display:block;margin-bottom:2px;color:#fff7fa;text-align:center;font:700 12px/1.2 system-ui;text-shadow:1px 1px #000}
+.corti-boss-bars{position:fixed;z-index:7;top:12px;left:50%;transform:translateX(-50%);width:min(540px,48vw);min-width:220px;display:grid;grid-template-columns:minmax(0,1fr);gap:5px;pointer-events:none}
+.corti-boss-bar{min-width:0;max-width:100%;box-sizing:border-box;padding:3px 7px 4px;border:1px solid #30243fbd;border-radius:5px;background:#100f22bd;box-shadow:0 2px 8px #0008;overflow:hidden}
+.corti-boss-title{display:block;margin-bottom:2px;padding:0 4px;color:#fff7fa;text-align:center;font:700 12px/1.25 system-ui;text-shadow:1px 1px #000;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .corti-boss-track{height:10px;border:1px solid #15101e;border-radius:2px;background:#271e2d;overflow:hidden}
 .corti-boss-fill{height:100%;background:linear-gradient(#cf8adf,#8d4aa0)}
 .corti-boss-bar[data-color="pink"] .corti-boss-fill{background:linear-gradient(#f5a5ce,#d76da8)}
@@ -698,8 +698,8 @@ body[data-view-mode=first][data-viewer-layout=docked] .viewer-rail-left{bottom:m
 .viewer-rail .corti-effects:empty{display:none}.viewer-rail .corti-effects{display:flex;flex-wrap:wrap;gap:6px}
 .viewer-rail #corti-held-map canvas{max-width:100%}
 body[data-viewer-clean=true] .viewer-rail{display:none}
-body[data-viewer-layout=docked] .corti-boss-bars{top:var(--viewer-top);width:min(360px,calc(100vw - 2 * var(--viewer-rail-width) - 4 * var(--viewer-gap)));min-width:0}
-body:has(#viewer-server-join:not([hidden])) .corti-boss-bars{top:calc(max(68px,calc(var(--viewer-toolbar-bottom,54px) + 14px)) + 74px)}
+body[data-viewer-layout=docked] .corti-boss-bars{top:var(--viewer-top);width:min(560px,calc(100vw - 2 * var(--viewer-rail-width) - 4 * var(--viewer-gap)));min-width:0}
+body:has(#viewer-server-join:not([hidden])) .corti-boss-bars{top:calc(max(68px,calc(var(--viewer-toolbar-bottom,54px) + 14px)) + 88px)}
 .agent-pointer{transform:translate(-3px,-3px);z-index:29}
 .agent-click-marker{position:fixed;pointer-events:none;z-index:28;width:0;height:0}
 .agent-click-marker>span{position:absolute;left:-12px;top:-12px;width:24px;height:24px;border:2px solid #c59aff;border-radius:50%;animation:agent-pointer-click .65s ease-out forwards}

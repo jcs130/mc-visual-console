@@ -144,7 +144,12 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
           const surface=sleeping&&bed?bed.y+9/16:this.animationState.presentation.rescue?.floorY;
           this.animationState.presentation.tail=relaxRestTail(model,root,surface);
         }
-        this.animationIssues??=new Set();for(const reason of this.animationState.errors)if(this.animationIssues.size<16)this.animationIssues.add(reason);
+        this.animationIssues??=new Set();
+        const activeErrors=new Set(this.animationState.errors);
+        for(const issue of [...this.animationIssues]){
+          if(issue.startsWith('YSM_MOLANG_INPUT_UNAVAILABLE:')&&!activeErrors.has(issue))this.animationIssues.delete(issue);
+        }
+        for(const reason of activeErrors)if(this.animationIssues.size<16)this.animationIssues.add(reason);
         held.apply(sleeping||downed?[]:state.motion?.equipment??state.equipment,state.motion?.mainArm??'right');this.heldState=held.stats();
       },
       headAnchor(){return paperYsmHeadAnchor(model,root);},
