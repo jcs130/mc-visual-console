@@ -29,7 +29,12 @@ let cortiShowAllAbilities = false;
 const cortiAbilityIcons = Object.freeze({
   starbolt: 'spectral_arrow', frostnova: 'blue_ice', flamewave: 'blaze_powder',
   leap: 'feather', flight: 'elytra', golem: 'iron_block', sense: 'spyglass',
-  heal: 'golden_apple', home: 'ender_pearl', conjure_bread: 'bread',
+  heal: 'golden_apple', selfheal: 'golden_apple', home: 'ender_pearl',
+  blink: 'ender_pearl', food: 'bread', conjure_bread: 'bread',
+  prospect: 'spyglass', night: 'golden_carrot', feather: 'feather',
+  fireworks: 'firework_rocket', travel: 'compass', support: 'beacon', give: 'chest',
+  fortify: 'shield', war_stomp: 'netherite_boots', echoing_strikes: 'diamond_sword',
+  shield_bash: 'shield', whirlwind: 'iron_sword', execute: 'netherite_sword',
 });
 let cortiMapDrawAt = 0;
 let cortiMapRevision = 0;
@@ -1089,9 +1094,15 @@ function cortiRenderMana() {
   const manaFill = root.querySelector('[data-mana-fill]');
   if (manaFill) manaFill.style.width = hasMana && data.mana.max > 0
     ? `${Math.max(0, Math.min(100, data.mana.current / data.mana.max * 100))}%` : '0%';
+  const rpgSummary = data?.rpg && typeof data.rpg === 'object' && (data.rpg.className || Number.isFinite(data.rpg.level))
+    ? `${data.rpg.className || '职业'} Lv.${data.rpg.level ?? '?'}` : '';
+  const abilityCount = data?.abilities?.length || 0;
   status.textContent = stale ? `上次读数 ${value} · 等待服务端更新`
     : !data ? '暂无服务端技能数据' : data.source === 'chat'
-      ? '最近魔力回执 · 技能列表未同步' : `${data.skills.length} 项技能 · ${data.abilities?.length || 0} 项能力`;
+      ? '最近魔力回执 · 技能列表未同步'
+      : data.skills.length > 0 ? `${data.skills.length} 项技能 · ${abilityCount} 项能力`
+        : rpgSummary ? `${rpgSummary} · ${abilityCount} 项技能`
+          : `${abilityCount} 项能力`;
 }
 
 function cortiAbilityId(value) {
@@ -1144,6 +1155,29 @@ function cortiRenderSkills() {
   toggle.textContent = cortiShowAllAbilities ? '收起目录' : '选择技能';
   toggle.setAttribute('aria-expanded', String(cortiShowAllAbilities));
   list.replaceChildren();
+  if (data?.rpg && typeof data.rpg === 'object' && (data.rpg.className || Number.isFinite(data.rpg.level))) {
+    const rpg = data.rpg;
+    const row = document.createElement('div');
+    row.className = 'corti-skill corti-skill-rpg';
+    const name = document.createElement('span');
+    name.textContent = `${rpg.className || rpg.combat || '冒险者'} `;
+    const level = document.createElement('strong');
+    level.textContent = Number.isFinite(rpg.level) ? `Lv.${rpg.level}` : '';
+    row.append(name, level);
+    if (Number.isFinite(rpg.xpProgress) && Number.isFinite(rpg.xpRequired) && rpg.xpRequired > 0) {
+      const track = document.createElement('div');
+      track.className = 'corti-skill-bar';
+      const fill = document.createElement('span');
+      fill.style.width = `${Math.max(0, Math.min(100, rpg.xpProgress / rpg.xpRequired * 100))}%`;
+      track.append(fill);
+      row.append(track);
+      const extras = [];
+      if (Number.isFinite(rpg.skillPoints) && rpg.skillPoints > 0) extras.push(`学习点 ${rpg.skillPoints}`);
+      if (Number.isFinite(rpg.balance)) extras.push(`金币 ${Math.floor(rpg.balance)}`);
+      row.title = `${Math.floor(rpg.xpProgress)}/${Math.floor(rpg.xpRequired)} XP${extras.length ? ' · ' + extras.join(' · ') : ''}`;
+    }
+    list.append(row);
+  }
   for (const skill of data?.skills || []) {
     const row = document.createElement('div');
     row.className = 'corti-skill';

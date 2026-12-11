@@ -4,6 +4,7 @@ import {createHeldMapPreview} from './held-map-preview.js';
 import {TextDisplays} from './text-displays.js';
 import {loadTextDisplayFont} from './text-display-font.js';
 import {PaperYsmPlayers,paperYsmAvailabilityText,installPaperYsmRenderGuard} from './paper-ysm.js';
+import {ModernViewerMaids} from './paper-maids.js';
 import {normalizeYsmPerformanceSample} from './paper-ysm-performance.js';
 import {installAppearanceSettings} from './appearance-settings.js';
 import {loadPaperBundledAppearances,PaperBundledAppearanceSelection} from './paper-bundled-appearance.js';
@@ -43,6 +44,12 @@ const cortiYsmPlayers=new PaperYsmPlayers({
   performance:currentCortiPerformance,
   ownerUuid:ownPerformanceUuid,
 });
+const cortiMaids=new ModernViewerMaids({
+  entity:id=>entityCache.get(String(id))??null,
+  rendered:id=>globalThis.world?.entities?.entities?.[String(id)],
+  entityIds:()=>[...entityCache.keys()],
+  presentation:()=>activeScenePolicy,
+});
 function clearCortiPerformance() {
   cortiPerformanceState=null;
   cortiPerformanceRequest?.abort();
@@ -76,6 +83,9 @@ socket.on('avatarState',event=>{cortiOwnAppearanceEntity=event?.entity??null;if(
 socket.on('entityAnimation',event=>cortiYsmPlayers.action(event));
 socket.on('appearanceReset',()=>{cortiOwnAppearanceEntity=null;cortiAppearances.clear();cortiYsmPlayers.clear();cortiLocalAppearance?.clear();});
 socket.on('appearanceRemove',event=>{cortiAppearances.delete(event?.playerUuid);cortiYsmPlayers.remove(event?.playerUuid);});
+socket.on('maidAppearanceReset',()=>{cortiMaids.clear();});
+socket.on('maidAppearanceRemove',event=>{cortiMaids.remove(event?.uuid);});
+socket.on('maidAppearanceState',event=>{cortiMaids.state(event);});
 socket.on('appearanceState',event=>{
   if(event?.schemaVersion!==1||!['freesia_worker','ysm_native_backend'].includes(event.source)||typeof event.playerUuid!=='string'||typeof event.renderAvailable!=='boolean')return;
   if(cortiAppearances.size<40||cortiAppearances.has(event.playerUuid)){cortiAppearances.set(event.playerUuid,event);cortiYsmPlayers.state(event);if(cortiOwnAppearanceEntity)cortiLocalAppearance?.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);}
@@ -114,7 +124,7 @@ if (typeof isObsOverlay !== 'undefined' && isObsOverlay) {
 }
 socket.on('mapFrame', event => cortiMapPhotos.handleFrame(event));
 socket.on('textDisplay', event => cortiTextDisplays.handle(event));
-const cortiAppearanceClear=()=>{clearCortiPerformance();cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();};
+const cortiAppearanceClear=()=>{clearCortiPerformance();cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();cortiMaids.clear();};
 socket.on('disconnect', () => {cortiContentClear();cortiAppearanceClear();});
 socket.on('viewerReset', () => {cortiContentClear();cortiAppearanceClear();});
 loadViewerContentAssets(fetch,{minecraftVersion:cortiContentMinecraftVersion}).then(({assets,texture})=>{
@@ -124,11 +134,12 @@ loadViewerContentAssets(fetch,{minecraftVersion:cortiContentMinecraftVersion}).t
 let cortiContentStatsAt = -Infinity;
 function cortiAnimateNativeContent(now) {
   if(cortiContentDisposed)return;
-  if(cortiYsmRenderGuard?.world!==globalThis.world){cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=installPaperYsmRenderGuard(globalThis.world,cortiYsmPlayers);}
+  if(cortiYsmRenderGuard?.world!==globalThis.world){cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=installPaperYsmRenderGuard(globalThis.world,{syncNativeVisibility:()=>cortiYsmPlayers.syncNativeVisibility()+cortiMaids.syncNativeVisibility()});}
   if(!document.hidden){cortiNativeParticles.tick(now);cortiMapPhotos.tick();cortiTextDisplays.tick();cortiUpdateHeldMap();}
   // A captured background tab still needs actor frames. The RAF timestamp can
   // precede a relay update already delivered before this callback runs.
   cortiYsmPlayers.tick(performance.now());
+  cortiMaids.tick(performance.now());
   if(!document.hidden && now-appearanceUiAt>=500){appearanceUiAt=now;updateAppearanceUi();}
   // Keep nested diagnostics and DOM writes off the animation's frame budget.
   if(now-cortiContentStatsAt<250){requestAnimationFrame(cortiAnimateNativeContent);return;}
@@ -136,6 +147,7 @@ function cortiAnimateNativeContent(now) {
   const photos=cortiMapPhotos.stats();
   const texts=cortiTextDisplays.stats();
   const ysm=cortiYsmPlayers.stats();
+  const maids=cortiMaids.stats();
   // Per-action limitations remain in the stable model panel, not a flashing
   // overlay. Current frame errors are still available through stats().
   let unavailableAppearance;
@@ -143,6 +155,7 @@ function cortiAnimateNativeContent(now) {
   const ysmMessage=ysm.actors.some(actor=>actor.animation?.base==='downed')?'倒地待救援':ysm.failed?'YSM 模型渲染失败：'+ysm.errors[0]:ysm.unavailable?paperYsmAvailabilityText(unavailableAppearance):ysm.pending?'正在加载原 YSM 模型':ysm.heldUnavailable.length?'部分 YSM 手持物外观暂未适配：'+ysm.heldUnavailable[0].name:'';
   const message=cortiTextDisplayError?'文字气泡字库不可用，请更新匹配版本的网页资源包':texts.unavailable?'部分文字显示格式暂未适配':cortiContentError?'粒子／照片资源暂不可用，请更新匹配版本的网页资源包':photos.waiting?'尚未收到可用照片像素，请靠近展示框或重新手持地图':ysmMessage;
   cortiContentStatus.dataset.ysmStates=String(cortiAppearances.size);cortiContentStatus.dataset.ysmRendererReady=String(ysm.rendered>0);cortiContentStatus.dataset.ysmRendered=String(ysm.rendered);
+  cortiContentStatus.dataset.maidStates=String(maids.states);cortiContentStatus.dataset.maidRendered=String(maids.rendered);
   cortiContentStatus.dataset.textDisplays=String(texts.visible);cortiContentStatus.dataset.textDisplayReady=String(texts.ready);
   cortiContentStatus.dataset.textDisplayUpdates=String(texts.updates);cortiContentStatus.dataset.textTextureUpdates=String(texts.textureUpdates);
   cortiContentStatus.dataset.frames=String(photos.visible);cortiContentStatus.dataset.cachedMaps=String(photos.maps);
@@ -188,5 +201,5 @@ if ((typeof isObsOverlay === 'undefined' || !isObsOverlay) && (typeof isPhotoVie
   };
   void pollPerformance();
 }
-window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),setPerformance:value=>{bindCortiPerformance(value && {...value,available:true},ownPerformanceUuid());},stats:()=>({ysm:cortiYsmPlayers.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
-window.addEventListener('pagehide',()=>{cortiContentDisposed=true;clearCortiPerformance();clearTimeout(cortiPerformanceTimer);cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=null;appearanceUi.dispose();cortiYsmPlayers.clear();cortiNativeParticles.dispose();cortiMapPhotos.dispose();cortiTextDisplays.dispose();cortiContentStatus.remove();cortiHeldMapPreview.dispose();},{once:true});
+window.cortiViewerContent={setParticlesEnabled:value=>cortiNativeParticles.setEnabled(value),setPerformance:value=>{bindCortiPerformance(value && {...value,available:true},ownPerformanceUuid());},stats:()=>({ysm:cortiYsmPlayers.stats(),maids:cortiMaids.stats(),bodyVisibility:cortiYsmRenderGuard?.diagnostics??null,particles:cortiNativeParticles.stats(),photos:cortiMapPhotos.stats(),textDisplays:cortiTextDisplays.stats(),textDisplayError:cortiTextDisplayError,error:cortiContentError,epoch:cortiContentEpoch})};
+window.addEventListener('pagehide',()=>{cortiContentDisposed=true;clearCortiPerformance();clearTimeout(cortiPerformanceTimer);cortiYsmRenderGuard?.dispose();cortiYsmRenderGuard=null;appearanceUi.dispose();cortiYsmPlayers.clear();cortiMaids.clear();cortiNativeParticles.dispose();cortiMapPhotos.dispose();cortiTextDisplays.dispose();cortiContentStatus.remove();cortiHeldMapPreview.dispose();},{once:true});

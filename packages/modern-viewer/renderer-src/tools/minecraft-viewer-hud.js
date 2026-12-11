@@ -41,15 +41,19 @@ function renderCortiSurvivalHud(state) {
     }
   };
 
-  const health = clamp(number(state.health), 0, 80);
-  const maxHealth = clamp(number(state.maxHealth, 20), 1, 80);
-  const absorption = clamp(number(state.absorption), 0, 80);
+  const health = clamp(number(state.health), 0, 1024);
+  const maxHealth = clamp(number(state.maxHealth, 20), 1, 1024);
+  const absorption = clamp(number(state.absorption), 0, 256);
   const food = clamp(number(state.food, 20), 0, 20);
   const armor = clamp(number(state.armor), 0, 20);
   const oxygen = clamp(number(state.oxygen, 20), 0, 20);
-  const baseHearts = Math.ceil(maxHealth / 2);
-  const goldenHearts = Math.ceil(absorption / 2);
-  icons('[data-corti-hearts]', baseHearts + goldenHearts, health,
+  const rpgScaledHearts = maxHealth > 20;
+  const displayMax = rpgScaledHearts ? 20 : maxHealth;
+  const displayHealth = rpgScaledHearts ? (health / maxHealth) * 20 : health;
+  const displayAbsorption = rpgScaledHearts ? Math.min(20, (absorption / maxHealth) * 20) : absorption;
+  const baseHearts = Math.ceil(displayMax / 2);
+  const goldenHearts = Math.ceil(displayAbsorption / 2);
+  icons('[data-corti-hearts]', baseHearts + goldenHearts, displayHealth,
     cortiHudPoisoned ? 'heart/poisoned_full' : 'heart/full',
     cortiHudPoisoned ? 'heart/poisoned_half' : 'heart/half', 'heart/container');
   const hearts = root.querySelector('[data-corti-hearts]');
@@ -59,6 +63,7 @@ function renderCortiSurvivalHud(state) {
   hearts.style.gridAutoRows = '18px';
   hearts.style.width = '160px';
   hearts.style.height = `${heartRows * 18}px`;
+  hearts.style.position = 'relative';
   for (let i = 0; i < hearts.children.length; i += 1) {
     hearts.children[i].style.gridColumn = String(i % 10 + 1);
     hearts.children[i].style.gridRow = String(heartRows - Math.floor(i / 10));
@@ -74,10 +79,24 @@ function renderCortiSurvivalHud(state) {
   const foodIcons = root.querySelector('[data-corti-food]');
   if (foodIcons) foodIcons.style.alignSelf = 'flex-end';
   for (let i = baseHearts; i < hearts.children.length; i += 1) {
-    const amount = absorption - (i - baseHearts) * 2;
+    const amount = displayAbsorption - (i - baseHearts) * 2;
     const gold = amount >= 2 ? 'heart/absorbing_full' : 'heart/absorbing_half';
     hearts.children[i].style.backgroundImage =
       `url("${sprite(gold)}"),url("${sprite('heart/container')}")`;
+  }
+  let hpBadge = root.querySelector('[data-corti-hp-badge]');
+  if (rpgScaledHearts && vitals) {
+    vitals.style.position = 'relative';
+    if (!hpBadge) {
+      hpBadge = document.createElement('span');
+      hpBadge.dataset.cortiHpBadge = '1';
+      hpBadge.style.cssText = 'position:absolute;left:2px;top:-15px;padding:0 5px;border-radius:4px;background:#140c10cc;border:1px solid #f07b7b99;color:#ffe6e6;font:700 11px/15px system-ui;letter-spacing:.02em;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px #000';
+      vitals.append(hpBadge);
+    }
+    hpBadge.textContent = `❤ ${Math.round(health)}/${Math.round(maxHealth)}${absorption > 0 ? ` +${Math.round(absorption)}` : ''}`;
+    hpBadge.hidden = false;
+  } else if (hpBadge) {
+    hpBadge.hidden = true;
   }
   icons('[data-corti-food]', 10, food, 'food_full', 'food_half', 'food_empty');
   icons('[data-corti-armor]', armor > 0 ? 10 : 0, armor,
