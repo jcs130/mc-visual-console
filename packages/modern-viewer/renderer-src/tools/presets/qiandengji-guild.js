@@ -23,7 +23,7 @@
       return true;
     }
     const ongoing = /^正在进行：(.+?)\s*\[(\d+)\/(\d+)\]\s*$/.exec(line);
-    if (ongoing) {
+    if (ongoing && (snapshot || certification)) {
       active = { title: ongoing[1], body: '', status: `进行中 · ${ongoing[2]}/${ongoing[3]}` };
       const known = snapshot?.sections.flatMap(value => value.rows).find(value => value.title === ongoing[1]);
       if (known) {

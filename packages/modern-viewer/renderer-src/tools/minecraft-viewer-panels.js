@@ -296,11 +296,9 @@ function cortiInstallPanels(socket) {
     }
     document.body.dataset.observedPlayer = state?.attached ? state.playerName : '';
   });
-  for (const keepalive of ['avatarState', 'skillsState', 'observerState']) {
-    socket.on(keepalive, () => {
-      if (cortiViewerSessionAt) cortiViewerSessionAt = Date.now();
-    });
-  }
+  socket.on('observerState', () => {
+    if (cortiViewerSessionAt) cortiViewerSessionAt = Date.now();
+  });
   socket.on('inventoryPreview', cortiInventoryPreview);
   for (const name of ['disconnect', 'viewerReset']) socket.on(name, () => {
     if (typeof perceptionGrid !== 'undefined') perceptionGrid?.clear();

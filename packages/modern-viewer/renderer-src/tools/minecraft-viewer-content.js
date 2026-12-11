@@ -47,7 +47,7 @@ const cortiYsmPlayers=new PaperYsmPlayers({
 const cortiMaids=new ModernViewerMaids({
   entity:id=>entityCache.get(String(id))??null,
   rendered:id=>globalThis.world?.entities?.entities?.[String(id)],
-  entityIds:()=>[...entityCache.keys()],
+  entityIds:()=>entityCache.keys(),
   presentation:()=>activeScenePolicy,
 });
 function clearCortiPerformance() {
