@@ -2,6 +2,7 @@ import {patchViewerQueueGate} from './viewer-queue-gate.mjs';
 import {patchViewerChunkRendering} from './viewer-chunk-rendering-patch.mjs';
 import {chunk262Plugin} from './chunk-26.2-compat.mjs';
 import {patchRendererMovement} from './minecraft-viewer-movement-patch.mjs';
+import {patchRendererMemory} from './minecraft-viewer-memory-patch.mjs';
 import {assertViewerVersion} from '../host/viewer-version.mjs';
 import {viewerDataAlias} from './viewer-data-alias.mjs';
 import {withViewerMissingMaterial} from './viewer-missing-material.mjs';
@@ -19,7 +20,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { buildBiomeMesherWorker } from './build-minecraft-viewer-biome-worker.mjs'
 import { patchAvatarMotion, patchRendererAvatar } from './minecraft-viewer-avatar-patch.mjs'
-import { patchBoatSeats } from './boat-seats.mjs'
+import { patchBoatSeats, patchBoatPassengers } from './boat-seats.mjs'
 import { patchRendererEntityVisibility, patchRendererEntityDamage } from './minecraft-viewer-entity-visibility.mjs'
 import { patchRoomOcclusion } from './minecraft-viewer-room-occlusion.mjs'
 import { patchRendererPlayerSkin } from './minecraft-viewer-player-skin.mjs'
@@ -346,7 +347,7 @@ const buildResult = await build({
           .replace(itemFallbackAnchor, 'let l=a=>a?.top??a;')
           .replace(itemUnknownAnchor,
             'return o??(o=l(e.currentResources.itemsRenderer.getItemTexture("unknown"))),o??={type:"gui",slice:[0,0,16,16]},"type"in o?' ))));
-        return { contents: patchOriginalWorldBanners(patchObsRendererAlpha(patchRendererPlayerSkin(patchRendererEntityDamage(patchRendererEntityVisibility(patchRendererMovement(patchBoatSeats(corrected)))))),version), loader: 'js', resolveDir: path.dirname(file) }
+        return { contents: patchRendererMemory(patchOriginalWorldBanners(patchObsRendererAlpha(patchRendererPlayerSkin(patchRendererEntityDamage(patchRendererEntityVisibility(patchRendererMovement(patchBoatPassengers(patchBoatSeats(corrected))))))),version)), loader: 'js', resolveDir: path.dirname(file) }
       })
       context.onLoad({ filter: /[\\/]modern-viewer[\\/]painting-variants\.js$/ }, () => ({ contents: changedPaintings, loader: 'js', resolveDir: path.dirname(paintingFile) }))
       context.onLoad({ filter: /[\\/]modern-viewer[\\/]player-skins\.js$/ }, () => ({

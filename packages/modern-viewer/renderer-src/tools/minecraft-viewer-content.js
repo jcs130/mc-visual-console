@@ -77,7 +77,7 @@ socket.on('entityAnimation',event=>cortiYsmPlayers.action(event));
 socket.on('appearanceReset',()=>{cortiOwnAppearanceEntity=null;cortiAppearances.clear();cortiYsmPlayers.clear();cortiLocalAppearance?.clear();});
 socket.on('appearanceRemove',event=>{cortiAppearances.delete(event?.playerUuid);cortiYsmPlayers.remove(event?.playerUuid);});
 socket.on('appearanceState',event=>{
-  if(event?.schemaVersion!==1||event.source!=='freesia_worker'||typeof event.playerUuid!=='string'||typeof event.renderAvailable!=='boolean')return;
+  if(event?.schemaVersion!==1||!['freesia_worker','ysm_native_backend'].includes(event.source)||typeof event.playerUuid!=='string'||typeof event.renderAvailable!=='boolean')return;
   if(cortiAppearances.size<40||cortiAppearances.has(event.playerUuid)){cortiAppearances.set(event.playerUuid,event);cortiYsmPlayers.state(event);if(cortiOwnAppearanceEntity)cortiLocalAppearance?.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);}
 });
 const cortiContentStatus = document.createElement('div');

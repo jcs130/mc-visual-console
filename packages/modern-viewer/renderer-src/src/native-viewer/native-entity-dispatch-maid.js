@@ -59,7 +59,6 @@ export function nativeMaidRenderState (entity) {
       !UUID.test(tracked.playerUuid ?? '') || !RESOURCE.test(tracked.dimension ?? '')) throw Error('NATIVE_TLM_TRACKED_RENDER_STATE_UNAVAILABLE')
   if (typeof tracked.passenger !== 'boolean' || typeof tracked.inSwimFluid !== 'boolean' || !Number.isFinite(tracked.swimAmount) ||
       !Object.hasOwn(tracked, 'backItem') || !Object.hasOwn(tracked, 'bannerItem') || typeof tracked.backpackType !== 'string') throw Error('NATIVE_TLM_TRACKED_RENDER_STATE_INCOMPLETE')
-  if (tracked.passenger) throw Error('NATIVE_TLM_PASSENGER_POSE_UNSUPPORTED')
   if (tracked.inSwimFluid || tracked.swimAmount !== 0) throw Error('NATIVE_TLM_SWIM_POSE_UNSUPPORTED')
   if (tracked.backItem !== null) throw Error('NATIVE_TLM_BACK_ITEM_LAYER_UNSUPPORTED')
   if (tracked.bannerItem !== null) throw Error('NATIVE_TLM_BANNER_LAYER_UNSUPPORTED')
@@ -67,7 +66,7 @@ export function nativeMaidRenderState (entity) {
   const health = metadata(entity, 9, 'float', 1)
   if (health <= 0) throw Error('NATIVE_TLM_DEATH_POSE_UNSUPPORTED')
   return { name: entity.name, modelId, invisible: Boolean(flags & 32), alive: true, health,
-    sitting: Boolean(metadata(entity, 17, 'byte', 0) & 1), begging: metadata(entity, 26, 'boolean', false),
+    sitting: Boolean(metadata(entity, 17, 'byte', 0) & 1), passenger: tracked.passenger, begging: metadata(entity, 26, 'boolean', false),
     armRise: metadata(entity, 33, 'boolean', false), task: metadata(entity, 25, 'string', 'touhou_little_maid:idle'),
     defaultsSource: 'TouhouLittleMaid_1.5.3_and_Minecraft_1.21.1_defineSynchedData' }
 }
@@ -114,14 +113,15 @@ export function applyNativeMaidAnimation (model, state, motion, uuid, partial) {
   bones.get('legLeft').rotation.x = F(Math.cos(limb * .67) * .3 * speed)
   bones.get('legRight').rotation.x = F(-Math.cos(limb * .67) * .3 * speed)
   let translateY = 0
-  if (state.sitting) {
+  const seated = Boolean(state.sitting || state.passenger)
+  if (seated) {
     bones.get('armLeft').rotation.x = F(-.798); bones.get('armLeft').rotation.z = F(.274)
     bones.get('armRight').rotation.x = F(-.798); bones.get('armRight').rotation.z = F(-.274)
     bones.get('legLeft').rotation.x = F(-1.134); bones.get('legLeft').rotation.z = F(-.262)
     bones.get('legRight').rotation.x = F(-1.134); bones.get('legRight').rotation.z = F(.262)
-    translateY = .3
+    translateY = state.passenger && !state.sitting ? .12 : .3
   }
-  bones.get('sittingRotationSkirt').rotation.x = state.sitting ? F(-.567) : initial.get('sittingRotationSkirt').rotation.x
+  bones.get('sittingRotationSkirt').rotation.x = seated ? F(-.567) : initial.get('sittingRotationSkirt').rotation.x
   bones.get('danmakuAttackShow').visible = state.task.split(':')[1] === 'danmaku_attack'
   bones.get('yRotationHighA').rotation.y = F(F(F(age * 4) % 360) * .017453292)
   bones.get('sinFloat').position.y = initial.get('sinFloat').position.y + F(Math.sin(age * .1) * .05)
