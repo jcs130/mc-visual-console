@@ -3,5 +3,5 @@
 export function patchObsRendererAlpha(source) {
   const anchor = 'preserveDrawingBuffer:!0,logarithmicDepthBuffer:!0';
   if (source.split(anchor).length !== 2) throw Error('OBS WebGL alpha 源码锚点已变化');
-  return source.replace(anchor, 'preserveDrawingBuffer:!!this.config.preserveDrawingBuffer,alpha:!!this.config.obsOverlay,logarithmicDepthBuffer:!0');
+  return source.replace(anchor, 'preserveDrawingBuffer:!!this.config.preserveDrawingBuffer,alpha:!!this.config.obsOverlay,logarithmicDepthBuffer:!1');
 }

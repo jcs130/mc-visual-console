@@ -658,8 +658,8 @@ body[data-viewer-clean="true"] .godview-showcase-badge{display:none!important}
 .viewer-display-choices input{margin:0;width:15px;height:15px;accent-color:#6dd5b7;flex:none}
 .viewer-display-actions{display:flex;gap:4px;flex-wrap:wrap;border-top:1px solid var(--viewer-line);margin-top:12px;padding-top:12px}
 .viewer-rail{position:fixed;z-index:9;top:max(var(--viewer-top),calc(var(--viewer-toolbar-bottom,0px) + 8px));bottom:120px;width:var(--viewer-rail-width);display:flex;flex-direction:column;gap:8px;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#738d8b50 transparent;pointer-events:none}
-.viewer-rail-left{left:var(--viewer-gap)}.viewer-rail-right{right:var(--viewer-gap)}
-body[data-view-mode=first][data-viewer-layout=docked] .viewer-rail-left{bottom:max(120px,30vh)}
+.viewer-rail-left{left:var(--viewer-gap);bottom:max(264px,34vh)}.viewer-rail-right{right:var(--viewer-gap)}
+body[data-view-mode=first][data-viewer-layout=docked] .viewer-rail-left{bottom:max(264px,34vh)}
 .viewer-rail>*{position:relative!important;inset:auto!important;transform:none!important;flex:none;box-sizing:border-box;width:100%!important;max-width:none!important;margin:0!important;max-height:none!important;background:var(--viewer-surface);border:1px solid var(--viewer-line);border-radius:8px;padding:10px;box-shadow:0 3px 12px #0003;pointer-events:auto}
 .viewer-rail>[hidden]{display:none!important}
 .viewer-rail .corti-minimap{padding:8px}
@@ -683,6 +683,7 @@ body[data-view-mode=first][data-viewer-layout=docked] .viewer-rail-left{bottom:m
 .viewer-rail #corti-held-map canvas{max-width:100%}
 body[data-viewer-clean=true] .viewer-rail{display:none}
 body[data-viewer-layout=docked] .corti-boss-bars{top:var(--viewer-top);width:min(360px,calc(100vw - 2 * var(--viewer-rail-width) - 4 * var(--viewer-gap)));min-width:0}
+body:has(#viewer-server-join:not([hidden])) .corti-boss-bars{top:calc(max(68px,calc(var(--viewer-toolbar-bottom,54px) + 14px)) + 74px)}
 .agent-pointer{transform:translate(-3px,-3px);z-index:29}
 .agent-click-marker{position:fixed;pointer-events:none;z-index:28;width:0;height:0}
 .agent-click-marker>span{position:absolute;left:-12px;top:-12px;width:24px;height:24px;border:2px solid #c59aff;border-radius:50%;animation:agent-pointer-click .65s ease-out forwards}

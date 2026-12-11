@@ -4,7 +4,7 @@ const choice = (value, values, fallback) => values.includes(value) ? value : fal
 export function normalizeSceneSettings(value) {
   const v = value?.version === 1 ? value : {};
   return { version: 1, quality: choice(v.quality, ['auto', 'high', 'balanced', 'performance'], 'auto'),
-    style: choice(v.style, ['native', 'soft', 'cinematic'], 'soft'),
+    style: choice(v.style, ['native', 'soft', 'cinematic'], 'native'),
     avatarSampling: choice(v.avatarSampling, ['auto', 'original', 'smooth'], 'auto'),
     occlusion: v.occlusion !== false,
     particles: v.particles !== false, effectCues: v.effectCues !== false,

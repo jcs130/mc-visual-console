@@ -19,6 +19,8 @@ const cortiRangedMobNames = new Set(['skeleton', 'stray', 'bogged', 'pillager', 
 const cortiBabyBipeds = new Set(['zombie', 'husk', 'drowned', 'zombie_villager', 'zombified_piglin', 'piglin']);
 const cortiBowTextures = new Map();
 let cortiOwnEquipmentSignature = null;
+let cortiEntityMotionDisposed = false;
+let cortiEntityMotionFrameId = 0;
 
 function cortiOwnEquipmentChanged(entity) {
   const signature = JSON.stringify(entity?.equipment ?? []);
@@ -59,6 +61,13 @@ socket.on('entityDamage', event => {
 socket.on('entityGone', id => {
   cortiMobActions.delete(String(id?.id ?? id));
   cortiProjectileModels.delete(String(id?.id ?? id));
+});
+socket.on('entity', update => {
+  if (update?.delete && update.id != null) {
+    const id = String(update.id);
+    cortiMobActions.delete(id);
+    cortiProjectileModels.delete(id);
+  }
 });
 
 function cortiMobMetadata(entity, index) {
@@ -313,6 +322,8 @@ function cortiMobProjectileLaunch(projectile, now) {
 }
 
 function cortiAnimateWorldEntities(now) {
+  cortiEntityMotionFrameId = 0;
+  if (cortiEntityMotionDisposed) return;
   const three = globalThis.THREE;
   const sceneEntities = globalThis.world?.entities?.entities;
   if (three && sceneEntities) {
@@ -565,6 +576,25 @@ function cortiAnimateWorldEntities(now) {
     for (const [id, record] of cortiProjectileModels)
       if (!entityCache.has(id) || sceneEntities[id] !== record.scene) cortiProjectileModels.delete(id);
   }
-  requestAnimationFrame(cortiAnimateWorldEntities);
+  if (!cortiEntityMotionDisposed) {
+    cortiEntityMotionFrameId = requestAnimationFrame(cortiAnimateWorldEntities);
+  }
 }
-requestAnimationFrame(cortiAnimateWorldEntities);
+cortiEntityMotionFrameId = requestAnimationFrame(cortiAnimateWorldEntities);
+window.addEventListener('pagehide', () => {
+  cortiEntityMotionDisposed = true;
+  if (cortiEntityMotionFrameId) cancelAnimationFrame(cortiEntityMotionFrameId);
+  cortiEntityMotionFrameId = 0;
+  cortiMobActions.clear();
+  cortiProjectileModels.clear();
+  cortiObservedProjectiles?.clear?.();
+  cortiObservedProjectiles = null;
+  for (const tex of cortiBowTextures.values()) tex?.dispose?.();
+  cortiBowTextures.clear();
+  cortiFireMaterial?.map?.dispose?.();
+  cortiFireMaterial?.dispose?.();
+  cortiFireMaterial = null;
+  cortiFireGeometry?.dispose?.();
+  cortiFireGeometry = null;
+  cortiTorches = null;
+}, { once: true });

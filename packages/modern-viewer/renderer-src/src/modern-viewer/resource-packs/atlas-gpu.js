@@ -1,5 +1,5 @@
 import { Texture, CanvasTexture, NearestFilter, LinearFilter, Box2, Vector2 } from 'three';
-import { AtlasAnimationClock, blendFrameBytes } from './atlas-animation.js';
+import { AtlasAnimationClock, blendFrameBytesInto } from './atlas-animation.js';
 
 function bounded(promise, label, timeoutMs) {
   let timer;
@@ -45,21 +45,24 @@ export async function installAtlasAnimations(world, {
         texture.flipY = texture.generateMipmaps = false;
         texture.minFilter = texture.magFilter = NearestFilter;
         texture.needsUpdate = true;
-        const source = { texture, image };
-        if (row.animation.interpolate) {
-          const sheet = createCanvas();
-          sheet.width = image.width; sheet.height = image.height;
-          const ctx = sheet.getContext('2d', { willReadFrequently: true });
-          ctx.drawImage(image, 0, 0);
-          const { frameWidth: w, frameHeight: h, columns } = row.animation;
-          source.frames = new Map();
+        const source = { texture, image, frames: new Map() };
+        const { frameWidth: w, frameHeight: h, columns } = row.animation;
+        const sheet = createCanvas();
+        sheet.width = image.width; sheet.height = image.height;
+        const sheetCtx = sheet.getContext('2d', { willReadFrequently: true });
+        if (sheetCtx) {
+          sheetCtx.drawImage(image, 0, 0);
           for (const { index } of row.animation.frames) {
-            if (!source.frames.has(index)) source.frames.set(index, ctx.getImageData(index % columns * w, Math.floor(index / columns) * h, w, h));
+            if (!source.frames.has(index)) {
+              source.frames.set(index, sheetCtx.getImageData(index % columns * w, Math.floor(index / columns) * h, w, h));
+            }
           }
+        }
+        if (row.animation.interpolate) {
           const canvas = createCanvas();
           canvas.width = w; canvas.height = h;
           source.ctx = canvas.getContext('2d');
-          source.output = source.ctx.createImageData(w, h);
+          source.output = source.ctx ? source.ctx.createImageData(w, h) : { data: new Uint8ClampedArray(w * h * 4) };
           source.blend = new CanvasTexture(canvas);
           source.blend.flipY = source.blend.generateMipmaps = false;
           source.blend.minFilter = source.blend.magFilter = NearestFilter;
@@ -82,10 +85,34 @@ export async function installAtlasAnimations(world, {
   const stats = { loading: false, sprites: sources.size, copies: 0, frames: 0, errors: progress.errors, lastError: progress.lastError };
   const previous = world.scene.onBeforeRender, start = performance.now();
   const region = new Box2(), position = new Vector2();
-  let lastTick = -1, blocks, items;
+  const UPDATE_INTERVAL_MS = 100; // 10 Hz update cadence (keeps 20-tick/s animation speed while halving GPU uploads)
+  let lastAdvanceAt = -UPDATE_INTERVAL_MS, lastTick = -1, blocks, items;
+  function uploadDirectBatch(gl, webglTex, dst, batch) {
+    gl.bindTexture(gl.TEXTURE_2D, webglTex);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    for (const { row, target, frame } of batch) {
+      const source = sources.get(row.id);
+      const a = source.frames.get(frame.index);
+      if (!a) continue;
+      let pixels = a.data;
+      if (source.blend && frame.blend > 0) {
+        const b = source.frames.get(frame.nextIndex) ?? a;
+        pixels = blendFrameBytesInto(a.data, b.data, frame.blend, source.output.data);
+      }
+      gl.texSubImage2D(gl.TEXTURE_2D, 0, target.x, target.y, target.width, target.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      stats.copies++;
+    }
+    if (![NearestFilter, LinearFilter].includes(dst.minFilter)) {
+      gl.generateMipmap(gl.TEXTURE_2D);
+    }
+  }
   function advance(now) {
+    if (now - lastAdvanceAt < UPDATE_INTERVAL_MS) return;
     const tick = Math.floor((now - start) / 50);
     if (tick === lastTick) return;
+    lastAdvanceAt = now;
     lastTick = tick;
     if (blocks !== world.material?.map || items !== world.itemsTexture) {
       blocks = world.material?.map; items = world.itemsTexture;
@@ -105,14 +132,37 @@ export async function installAtlasAnimations(world, {
       last[copy.target.atlas] = copies.length;
       copies.push({ ...copy, dst });
     });
-    for (const [i, { row, target, frame, x, y, dst }] of copies.entries()) {
+    if (copies.length === 0) return;
+    const gl = world.renderer?.getContext?.();
+    const props = world.renderer?.properties;
+    const byAtlas = new Map();
+    const fallbackCopies = [];
+    for (const [i, item] of copies.entries()) {
+      const webglTex = gl && props?.get?.(item.dst)?.__webglTexture;
+      const source = sources.get(item.row.id);
+      if (webglTex && source?.frames?.size > 0) {
+        let bucket = byAtlas.get(item.dst);
+        if (!bucket) { bucket = { webglTex, dst: item.dst, items: [] }; byAtlas.set(item.dst, bucket); }
+        bucket.items.push(item);
+      } else {
+        fallbackCopies.push([i, item]);
+      }
+    }
+    if (byAtlas.size > 0 && gl) {
+      for (const { webglTex, dst, items: batch } of byAtlas.values()) {
+        uploadDirectBatch(gl, webglTex, dst, batch);
+      }
+      // Restore Three.js cached texture binding state without calling gl.getParameter().
+      world.renderer?.state?.reset?.();
+    }
+    for (const [i, { row, target, frame, x, y, dst }] of fallbackCopies) {
       const source = sources.get(row.id);
       let tex = source.texture, box = region;
       region.min.set(x, y); region.max.set(x + target.width, y + target.height);
       if (source.blend) {
         const a = source.frames.get(frame.index), b = source.frames.get(frame.nextIndex);
-        source.output.data.set(blendFrameBytes(a.data, b.data, frame.blend));
-        source.ctx.putImageData(source.output, 0, 0);
+        blendFrameBytesInto(a.data, b.data, frame.blend, source.output.data);
+        source.ctx?.putImageData(source.output, 0, 0);
         source.blend.needsUpdate = true;
         tex = source.blend; box = null;
       }

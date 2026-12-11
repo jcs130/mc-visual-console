@@ -10,7 +10,7 @@ const settings = (extra = {}) => ({ ...normalizeSceneSettings(null), ...extra })
 test('corrupt preferences and URL values cannot inject arbitrary renderer flags', () => {
   assert.deepEqual(normalizeSceneSettings({version:2,quality:'high'}), normalizeSceneSettings(null));
   const s = loadSceneSettings({getItem:()=>'{bad'}, {quality:'high',style:'javascript:bad',avatarSampling:'smooth'});
-  assert.equal(s.quality,'high'); assert.equal(s.style,'soft'); assert.equal(s.avatarSampling,'smooth');
+  assert.equal(s.quality,'high'); assert.equal(s.style,'native'); assert.equal(s.avatarSampling,'smooth');
   assert.equal(normalizeSceneSettings({version:1,occlusion:'false'}).occlusion,true);
   for(const key of ['particles','effectCues','weather','shadows']) {
     assert.equal(normalizeSceneSettings({version:1,[key]:false})[key],false);

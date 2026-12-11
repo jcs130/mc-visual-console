@@ -32,6 +32,8 @@ const cortiAbilityIcons = Object.freeze({
   heal: 'golden_apple', home: 'ender_pearl', conjure_bread: 'bread',
 });
 let cortiMapDrawAt = 0;
+let cortiMapRevision = 0;
+let cortiLastMapSig = '';
 let cortiMenuSignature = '';
 let cortiDismissedWindowId = null;
 let cortiContainerPreview = null;
@@ -57,6 +59,7 @@ function cortiResetViewerPanels(clearSubject = false) {
     cortiPanelAvatar = null; cortiPanelSkills = null;
     cortiPanelMap = null; cortiMapCells.clear();
     cortiMapDimension = ''; cortiMapSampleY = null;
+    cortiMapRevision++; cortiLastMapSig = '';
     cortiSceneMap?.reset();
     cortiDrawMinimap();
     cortiAbilityCooldowns.clear(); cortiAbilityCastSequences.clear();
@@ -196,15 +199,10 @@ function cortiInstallAbilityControls(root) {
 function cortiInstallPanels(socket) {
   if (typeof cortiInstallInteractionView === 'function' && typeof isFirstPersonView !== 'undefined'
       && isFirstPersonView && !isPhotoView && !isObsOverlay) cortiInstallInteractionView(socket);
-  if (typeof installSceneMinimap === 'function' && typeof isObsOverlay !== 'undefined' && !isObsOverlay && !isPhotoView) {
-    cortiSceneMap = installSceneMinimap({ document, window, root: document.getElementById('corti-minimap'),
-      getWorld: () => rendererReady ? globalThis.world : null,
-      getState: () => ({ entity: cortiPanelAvatar?.entity, connected: socket.connected,
-        dimension: npcWorldContext.dimension ?? cortiPanelMap?.dimension }),
-      visible: () => viewerLayout.visible('minimap'),
-    });
-    globalThis.__mcSceneMinimap = cortiSceneMap;
-  }
+  // Live viewing uses the server-pushed 25x25 minimap grid on Canvas2D instead
+  // of hijacking the live WebGLRenderer via MinimapTerrain.capture() every ~1s.
+  cortiSceneMap = null;
+  globalThis.__mcSceneMinimap = null;
   if (!document.getElementById('corti-menu-layout-style')) {
     const style = document.createElement('style');
     style.id = 'corti-menu-layout-style';
@@ -264,7 +262,7 @@ function cortiInstallPanels(socket) {
     cortiRenderMana();
     if ((cortiInventoryOpen || cortiIdleInventoryOpen) && !cortiPanelWindow) cortiRenderMenu();
     cortiSyncInventoryPlayerPreview();
-    if (performance.now() - cortiMapDrawAt > 120) {
+    if (performance.now() - cortiMapDrawAt > 160) {
       cortiMapDrawAt = performance.now();
       cortiDrawMinimap();
     }
@@ -336,6 +334,7 @@ function cortiInstallPanels(socket) {
       if (Math.abs(x - state.centerX) > 36 || Math.abs(z - state.centerZ) > 36) cortiMapCells.delete(key);
     }
     cortiPanelMap = state;
+    cortiMapRevision++;
     cortiDrawMinimap();
   });
   socket.on('skillsState', (state) => {
@@ -995,24 +994,29 @@ function cortiRenderGenericContainer(parent, container) {
 
 function cortiDrawMinimap() {
   if (cortiSceneMap) { cortiSceneMap.draw(); return; }
+  if (document.hidden || (typeof viewerLayout !== 'undefined' && !viewerLayout.visible('minimap'))) return;
   const canvas = document.querySelector('#corti-minimap canvas');
-  // Overlay-only pages have no sight-tested geometry. The old received-chunk
-  // colour map must not become an omniscient fallback.
-  const data = null;
+  const data = (typeof isObsOverlay !== 'undefined' && isObsOverlay) ? null : cortiPanelMap;
   if (!canvas) return;
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   if (!data) {
+    if (cortiLastMapSig === 'empty') return;
+    cortiLastMapSig = 'empty';
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     const caption = document.querySelector('[data-map-caption]');
     if (caption) caption.textContent = '等待地图同步';
     return;
   }
-  const size = data.radius * 2 + 1;
-  const tile = canvas.width / size;
   const position = cortiPanelAvatar?.entity?.pos || cortiPanelAvatar?.entity?.position;
   const centerX = Number.isFinite(position?.x) ? position.x : data.centerX + .5;
   const centerZ = Number.isFinite(position?.z) ? position.z : data.centerZ + .5;
+  const yawQ = Math.round((Number(cortiPanelAvatar?.entity?.yaw) || 0) * 20);
+  const sig = `${cortiMapRevision}:${Math.round(centerX * 4)},${Math.round(centerZ * 4)}:${yawQ}:${entityCache.size}`;
+  if (sig === cortiLastMapSig) return;
+  cortiLastMapSig = sig;
+  const size = data.radius * 2 + 1;
+  const tile = canvas.width / size;
   ctx.fillStyle = cortiTerrainColors['?'];
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   for (let z = 0; z < size; z++) for (let x = 0; x < size; x++) {
