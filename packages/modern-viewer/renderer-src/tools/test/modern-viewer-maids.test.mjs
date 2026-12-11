@@ -65,7 +65,8 @@ test('ModernViewerMaids mounts verified TLM 1.5.3 bundle onto entity root, anima
       entity: id => String(id) === '666' ? entity : null,
       rendered: id => String(id) === '666' ? rendered : null,
       entityIds: () => ['666'],
-      fetcher: async url => {
+      fetcher: async function strictWindowFetch(url) {
+        assert.notEqual(this, maids, 'fetcher must not be invoked with ModernViewerMaids as `this` (browser Illegal invocation)');
         assert.equal(url, `/api/server-appearance/assets/${entry.bundleSha256}.json`);
         return { ok: true, status: 200, arrayBuffer: async () => bundleBytes.buffer.slice(bundleBytes.byteOffset, bundleBytes.byteOffset + bundleBytes.byteLength) };
       },

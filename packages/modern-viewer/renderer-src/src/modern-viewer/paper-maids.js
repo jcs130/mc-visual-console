@@ -51,7 +51,7 @@ export class ModernViewerMaids {
     this.entity = entity;
     this.rendered = rendered;
     this.entityIds = entityIds ?? (() => []);
-    this.fetcher = fetcher;
+    this.fetcher = fetcher === globalThis.fetch ? (...args) => globalThis.fetch(...args) : fetcher;
     this.presentation = presentation;
     this.states = new Map();
     this.bundles = new Map();
@@ -119,7 +119,8 @@ export class ModernViewerMaids {
     }
     if (this.bundles.has(key)) return this.bundles.get(key);
     const work = (async () => {
-      const response = await this.fetcher(`/api/server-appearance/assets/${key}.json`);
+      const fetchFn = this.fetcher;
+      const response = await fetchFn(`/api/server-appearance/assets/${key}.json`);
       if (!response.ok) throw Error(`TLM_ASSET_HTTP_${response.status}`);
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (bytes.length !== asset.bytes || await sha256Hex(bytes) !== key) throw Error('TLM_ASSET_HASH_MISMATCH');
@@ -269,7 +270,8 @@ export class ModernViewerMaids {
   async createYsmMaidActor(row) {
     const key = row.asset?.bundleSha256;
     if (!SHA.test(key ?? '')) throw Error('TLM_YSM_HASH_INVALID');
-    const response = await this.fetcher(`/api/server-appearance/assets/${key}.json`);
+    const fetchFn = this.fetcher;
+    const response = await fetchFn(`/api/server-appearance/assets/${key}.json`);
     if (!response.ok) throw Error(`TLM_YSM_HTTP_${response.status}`);
     const bytes = new Uint8Array(await response.arrayBuffer());
     if (await sha256Hex(bytes) !== key) throw Error('TLM_YSM_HASH_MISMATCH');

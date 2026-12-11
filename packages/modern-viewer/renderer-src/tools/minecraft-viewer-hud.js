@@ -74,7 +74,7 @@ function renderCortiSurvivalHud(state) {
   const hasAir = state.inWater === true && oxygen < 20;
   if (vitals) {
     vitals.classList.toggle('corti-has-air', hasAir);
-    vitals.style.height = `${Math.max(36, heartRows * 18 + 2)}px`;
+    vitals.style.height = `${Math.max(36, heartRows * 18 + (rpgScaledHearts ? 18 : 2))}px`;
   }
   const foodIcons = root.querySelector('[data-corti-food]');
   if (foodIcons) foodIcons.style.alignSelf = 'flex-end';
@@ -90,7 +90,7 @@ function renderCortiSurvivalHud(state) {
     if (!hpBadge) {
       hpBadge = document.createElement('span');
       hpBadge.dataset.cortiHpBadge = '1';
-      hpBadge.style.cssText = 'position:absolute;left:2px;top:-15px;padding:0 5px;border-radius:4px;background:#140c10cc;border:1px solid #f07b7b99;color:#ffe6e6;font:700 11px/15px system-ui;letter-spacing:.02em;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px #000';
+      hpBadge.style.cssText = 'position:absolute;left:0;top:1px;padding:0 5px;border-radius:4px;background:#140c10cc;border:1px solid #f07b7b99;color:#ffe6e6;font:700 11px/15px system-ui;letter-spacing:.02em;white-space:nowrap;pointer-events:none;text-shadow:0 1px 2px #000';
       vitals.append(hpBadge);
     }
     hpBadge.textContent = `❤ ${Math.round(health)}/${Math.round(maxHealth)}${absorption > 0 ? ` +${Math.round(absorption)}` : ''}`;
