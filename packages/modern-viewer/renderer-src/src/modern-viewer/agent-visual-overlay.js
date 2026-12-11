@@ -170,7 +170,10 @@ export function installAgentVisualization({ socket, document = globalThis.docume
         ...new Set((frame?.input.operations ?? []).map(op => ACTIONS[op.kind]))].filter(Boolean).join('  ');
       legend.hidden = !text; setText(legend, text);
     }
-    for (const [canvas] of worldLayers) canvas.hidden = !markers.length;
+    for (const [canvas, id] of worldLayers) {
+      const group = canvas === worldPaths ? 'route' : canvas === worldActions ? 'action' : 'custom';
+      canvas.hidden = !visible(id) || !markers.some(marker => marker.group === group);
+    }
     return markers;
   }
   function canvasContext(canvas, width, height, dpr = 1) {
@@ -179,6 +182,8 @@ export function installAgentVisualization({ socket, document = globalThis.docume
     const ctx = canvas.getContext('2d'); if (!ctx) return null;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); ctx.clearRect(0, 0, width, height); return ctx;
   }
+  let lastCanvasDrawAt = -Infinity;
+  let lastCanvasSig = '';
   function tick(time) {
     if (disposed) return;
     animation = window.requestAnimationFrame(tick);
@@ -191,19 +196,28 @@ export function installAgentVisualization({ socket, document = globalThis.docume
         input: { controls: [], operations: legacyAttacks, position: visualPoint(position()), pointer: null } };
     }
     const markers = render(frame), width = window.innerWidth, height = window.innerHeight;
-    const dpr = Math.min(2, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / Math.max(1, width * height)));
-    for (const [canvas, id] of worldLayers) {
-      const group = canvas === worldPaths ? 'route' : canvas === worldActions ? 'action' : 'custom';
-      const subset = markers.filter(marker => marker.group === group);
-      canvas.hidden = !subset.length;
-      if (!visible(id) || !subset.length) {
-        // Release full-screen backing stores when unused/hidden, including OBS
-        // at 4K. A vanished marker cannot leave a previous frame behind.
-        if (canvas.width !== 1 || canvas.height !== 1) { canvas.width = 1; canvas.height = 1; }
-        continue;
+    const dpr = Math.min(1, window.devicePixelRatio || 1, Math.sqrt(4_000_000 / Math.max(1, width * height)));
+    const hasFlow = markers.some(m => m.flow);
+    const visSig = `${width}x${height}:${markers.length}:${worldLayers.map(([, id]) => (visible(id) ? '1' : '0')).join('')}`;
+    const minIntervalMs = hasFlow ? 64 : 100;
+    const shouldRedrawCanvas = visSig !== lastCanvasSig || time - lastCanvasDrawAt >= minIntervalMs;
+    if (shouldRedrawCanvas) {
+      lastCanvasSig = visSig;
+      lastCanvasDrawAt = time;
+      for (const [canvas, id] of worldLayers) {
+        const group = canvas === worldPaths ? 'route' : canvas === worldActions ? 'action' : 'custom';
+        const subset = markers.filter(marker => marker.group === group);
+        const layerVisible = visible(id) && subset.length > 0;
+        canvas.hidden = !layerVisible;
+        if (!layerVisible) {
+          // Release full-screen backing stores when unused/hidden, including OBS
+          // at 4K. A vanished marker cannot leave a previous frame behind.
+          if (canvas.width !== 1 || canvas.height !== 1) { canvas.width = 1; canvas.height = 1; }
+          continue;
+        }
+        const ctx = canvasContext(canvas, width, height, dpr); if (!ctx) continue;
+        drawVisualMarkers(ctx, subset, { project, width, height, time });
       }
-      const ctx = canvasContext(canvas, width, height, dpr); if (!ctx) continue;
-      drawVisualMarkers(ctx, subset, { project, width, height, time });
     }
     if (scene && !presentation.hidden && visible('agentPresentation')) {
       const ctx = scene.canvas.getContext('2d'); if (ctx) drawVisualScene(ctx, scene.data, time - sceneAt);

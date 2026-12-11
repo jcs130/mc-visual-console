@@ -261,3 +261,73 @@ test('a raised foreground floor does not disable the body corridor or cut the ac
   assert.equal(cutawayMask(front.clone().setY(settings.footY),settings),0);
   assert.equal(cutawayMask(settings.target.clone().addScaledVector(settings.forward,3),settings),0);
 });
+
+test('godview foliage transparency uses exact leaf/vine atlas mask pre-fog and never touches grass blocks', async () => {
+  const { buildFoliageTileMask, syncFoliageTileMask } = await import('../../src/modern-viewer/room-visibility.js');
+  const uniforms = createCutawayUniforms();
+  const atlasJson = {
+    width: 64, height: 64, tileSize: 16, suSv: 0.25,
+    textures: {
+      oak_leaves: { u: 0.25, v: 0.5 },
+      cherry_leaves: { u: 0.5, v: 0.25 },
+      vine: { u: 0.75, v: 0.75 },
+      grass_block_top: { u: 0.0, v: 0.0 },
+      stone: { u: 0.25, v: 0.0 },
+    },
+  };
+  const mask = buildFoliageTileMask(atlasJson);
+  assert.equal(mask.gridW, 4);
+  assert.equal(mask.gridH, 4);
+  assert.equal(mask.matched, 3);
+  const data = mask.texture.image.data;
+  assert.equal(data[2 * 4 + 1], 255, 'oak_leaves marked');
+  assert.equal(data[1 * 4 + 2], 255, 'cherry_leaves marked');
+  assert.equal(data[3 * 4 + 3], 255, 'vine marked');
+  assert.equal(data[0], 0, 'grass_block_top MUST NOT be marked');
+  assert.equal(data[1], 0, 'stone MUST NOT be marked');
+  assert.equal(syncFoliageTileMask(uniforms, atlasJson), true);
+  assert.equal(uniforms.u_lanternFoliageMaskEnabled.value, 1);
+
+  const shader = {
+    vertexShader: 'void main() { vec3 relativePos = a_origin + position; }',
+    fragmentShader: 'in vec2 v_uv;\nout vec4 FragColor;\nvoid main() {\n    FragColor = vec4(0.1, 0.7, 0.1, 1.0);\n    applyFog();\n    writeLogDepth();\n}',
+  };
+  assert.equal(patchCutawayMaterial(shader, uniforms), true);
+  const foliageIdx = shader.fragmentShader.indexOf('lanternApplyGodviewFoliage(v_uv);');
+  const fogIdx = shader.fragmentShader.indexOf('applyFog();');
+  assert.ok(foliageIdx > 0 && fogIdx > foliageIdx, 'foliage mask check must execute before applyFog()');
+  assert.ok(!shader.fragmentShader.includes('texture2D('), 'all texture2D calls must convert to GLSL3 texture()');
+  assert.ok(shader.fragmentShader.includes('u_lanternCutawayEnabled > 3.5'), 'mode 4/5 must not trigger dungeon room cutaway');
+  assert.equal(shader.uniforms.u_lanternGodviewBoxMin, uniforms.u_lanternGodviewBoxMin);
+  assert.equal(shader.uniforms.u_lanternGodviewIsolate, uniforms.u_lanternGodviewIsolate);
+  assert.equal(shader.uniforms.u_lanternFoliageMask, uniforms.u_lanternFoliageMask);
+  assert.ok(shader.fragmentShader.includes('lanternApplyGodviewIsolation();'));
+});
+
+test('godview isolation discards foreground walls and tall outside structures while keeping target + tight yard apron', async () => {
+  const { godViewIsolateAction } = await import('../../src/modern-viewer/room-visibility.js');
+  // Camera at origin (0,0,0), looking along +X, -Y, +Z toward a road box at [10..20, -4..-1, 10..16]
+  const boxMin = { x: 10, y: -4, z: 10 };
+  const boxMax = { x: 20, y: -1, z: 16 };
+  const cutout = { x: 1, y: 3.05, z: 2.05, w: 2.05 };
+  const ghost = { x: 2, y: 3.05, z: 2.05, w: 2.05 };
+
+  // Inside target structure: always kept
+  assert.equal(godViewIsolateAction({ x: 15, y: -2.5, z: 13 }, boxMin, boxMax, cutout, 4), 'keep');
+  // Direct foundation below target: kept
+  assert.equal(godViewIsolateAction({ x: 15, y: -5.5, z: 13 }, boxMin, boxMax, cutout, 4), 'keep');
+  // Foreground cobblestone wall strictly between camera (0,0,0) and target box: discarded in cutout, strong-ghost in ghost
+  assert.equal(godViewIsolateAction({ x: 7.5, y: -1.25, z: 6.5 }, boxMin, boxMax, cutout, 4), 'discard');
+  assert.equal(godViewIsolateAction({ x: 7.5, y: -1.25, z: 6.5 }, boxMin, boxMax, ghost, 4), 'ghost-strong');
+  // Low ground apron 2 blocks beside the road (not blocking target ray): kept
+  assert.equal(godViewIsolateAction({ x: 15, y: -3.5, z: 18 }, boxMin, boxMax, cutout, 4), 'keep');
+  // Tall adjacent castle wall 2 blocks behind/beside road rising above apronCeiling: discarded in cutout, ghosted in ghost
+  assert.equal(godViewIsolateAction({ x: 15, y: 2.0, z: 18 }, boxMin, boxMax, cutout, 4), 'discard');
+  assert.equal(godViewIsolateAction({ x: 15, y: 2.0, z: 18 }, boxMin, boxMax, ghost, 4), 'ghost');
+  // Far distant terrain > apronXZ: discarded in cutout
+  assert.equal(godViewIsolateAction({ x: 28, y: -3.5, z: 13 }, boxMin, boxMax, cutout, 4), 'discard');
+  // Ortho top-down (mode 5): overhang canopy above boxMax.y discarded
+  assert.equal(godViewIsolateAction({ x: 15, y: 2.0, z: 13 }, boxMin, boxMax, cutout, 5), 'discard');
+  // Mode off: everything kept
+  assert.equal(godViewIsolateAction({ x: 7.5, y: -1.25, z: 6.5 }, boxMin, boxMax, { x: 0, y: 3, z: 2, w: 2 }, 4), 'keep');
+});

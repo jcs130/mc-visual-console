@@ -1,5 +1,7 @@
 import { Color, Fog, PerspectiveCamera, Vector3 } from 'three';
 import { overviewCamera, overviewCoverage, overviewProject } from './overview-capture.js';
+import { createBlueprintPreviewScene, createRehearsalPhaseScene } from './blueprint-3d-preview.js';
+import { syncFoliageTileMask } from './room-visibility.js';
 
 export const GODVIEW_SCHEMA = 'mc-godview/v1';
 export const GODVIEW_DEFAULT_WIDTH = 1280;
@@ -16,6 +18,82 @@ export const GODVIEW_CORNERS = Object.freeze([
   { id: 'nw', label: '西北 NW', azimuthDeg: -135, accent: '#8ef5b8' },
   { id: 'ne', label: '东北 NE', azimuthDeg: 135, accent: '#c9a6ff' },
 ]);
+
+export const GODVIEW_COMPARE_ANGLES = Object.freeze([
+  { id: 'se', label: '东南 SE', azimuthDeg: 45 },
+  { id: 'nw', label: '西北 NW', azimuthDeg: -135 },
+]);
+
+function normalizeBlueprintPreview(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('godview blueprintPreview must be an object');
+  if (!tuple(raw.anchor, 3)) throw new Error('godview blueprintPreview.anchor must be [x,y,z]');
+  if (!Array.isArray(raw.size) || raw.size.length !== 3 || !raw.size.every((n) => Number.isInteger(n) && n >= 1 && n <= 64)) {
+    throw new Error('godview blueprintPreview.size must be [1..64, 1..64, 1..64]');
+  }
+  if (!Array.isArray(raw.palette) || raw.palette.length === 0 || raw.palette.length > 512 || !raw.palette.every((s) => typeof s === 'string')) {
+    throw new Error('godview blueprintPreview.palette must be a bounded string array');
+  }
+  if (!Array.isArray(raw.voxels) || raw.voxels.length % 4 !== 0 || raw.voxels.length > 48000) {
+    throw new Error('godview blueprintPreview.voxels must be flat [x,y,z,paletteIdx,...] <= 12000 blocks');
+  }
+  return {
+    name: cleanText(raw.name, 40) || '蓝图',
+    anchor: [raw.anchor[0], raw.anchor[1], raw.anchor[2]],
+    size: [raw.size[0], raw.size[1], raw.size[2]],
+    palette: raw.palette.slice(),
+    voxels: raw.voxels.slice(),
+  };
+}
+
+function normalizeRehearsal(raw) {
+  if (raw === undefined || raw === null) return null;
+  if (typeof raw !== 'object' || Array.isArray(raw)) throw new Error('godview rehearsal must be an object');
+  if (raw.schema !== 'mc-rehearsal/v1') throw new Error('godview rehearsal.schema must be mc-rehearsal/v1');
+  if (!tuple(raw.anchor, 3)) throw new Error('godview rehearsal.anchor must be [x,y,z]');
+  if (!Array.isArray(raw.size) || raw.size.length !== 3 || !raw.size.every((n) => Number.isInteger(n) && n >= 1 && n <= 64)) {
+    throw new Error('godview rehearsal.size must be [1..64, 1..64, 1..64]');
+  }
+  if (!Array.isArray(raw.palette) || raw.palette.length > 512) {
+    throw new Error('godview rehearsal.palette must be a bounded string array');
+  }
+  const numArr = (v, max) => (Array.isArray(v) && v.length <= max && v.every((n) => typeof n === 'number' && Number.isFinite(n)) ? v.slice() : []);
+  const m = raw.metrics && typeof raw.metrics === 'object' ? raw.metrics : {};
+  return {
+    schema: 'mc-rehearsal/v1',
+    key: cleanText(raw.key, 48) || 'blueprint',
+    name: cleanText(raw.name, 40) || '施工预演',
+    anchor: [raw.anchor[0], raw.anchor[1], raw.anchor[2]],
+    size: [raw.size[0], raw.size[1], raw.size[2]],
+    ok: raw.ok === true,
+    palette: raw.palette.map((s) => String(s)),
+    clearVoxels: numArr(raw.clearVoxels, 36000),
+    foundationVoxels: numArr(raw.foundationVoxels, 24000),
+    blueprintVoxels: numArr(raw.blueprintVoxels, 48000),
+    scaffoldVoxels: numArr(raw.scaffoldVoxels, 18000),
+    issueVoxels: numArr(raw.issueVoxels, 6000),
+    pathPoints: numArr(raw.pathPoints, 6000),
+    midBuildIndex: Number.isFinite(raw.midBuildIndex) ? Math.max(0, Math.floor(raw.midBuildIndex)) : 0,
+    timeline: Array.isArray(raw.timeline) ? raw.timeline.slice(0, 4000) : [],
+    metrics: {
+      clearCount: Number(m.clearCount) || 0,
+      voidMoundCount: Number(m.voidMoundCount) || 0,
+      oldScaffoldCount: Number(m.oldScaffoldCount) || 0,
+      foundationCount: Number(m.foundationCount) || 0,
+      alreadyMatchedCount: Number(m.alreadyMatchedCount) || 0,
+      buildTargetCount: Number(m.buildTargetCount) || 0,
+      builtCount: Number(m.builtCount) || 0,
+      peakScaffolds: Number(m.peakScaffolds) || 0,
+      totalScaffoldsPlaced: Number(m.totalScaffoldsPlaced) || 0,
+      tornDownScaffolds: Number(m.tornDownScaffolds) || 0,
+      leftoverScaffolds: Number(m.leftoverScaffolds) || 0,
+      unreachableCount: Number(m.unreachableCount) || 0,
+      selfEncloseAvoided: Number(m.selfEncloseAvoided) || 0,
+      simMs: Number(m.simMs) || 0,
+    },
+    summary: cleanText(raw.summary, 240),
+  };
+}
 
 const finite = (v) => typeof v === 'number' && Number.isFinite(v);
 const coord = (v) => finite(v) && Math.abs(v) <= 30_000_000;
@@ -71,9 +149,13 @@ export function godViewSpec(input = {}, position, width = GODVIEW_DEFAULT_WIDTH,
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('godview must be an object');
   const allowedKeys = new Set([
     'target', 'bounds', 'cameraAt', 'label', 'layout', 'azimuthDeg', 'elevationDeg',
-    'distance', 'fov', 'showBounds', 'showPlayer', 'focusFade', 'span', 'width', 'height', 'dimension',
+    'distance', 'fov', 'showBounds', 'showPlayer', 'focusFade', 'foliageFade', 'isolate', 'isolateMargin',
+    'span', 'width', 'height', 'dimension', 'blueprintPreview', 'rehearsal',
   ]);
   if (Object.keys(input).some((k) => !allowedKeys.has(k))) throw new Error('unknown godview field');
+
+  const blueprintPreview = normalizeBlueprintPreview(input.blueprintPreview);
+  const rehearsal = normalizeRehearsal(input.rehearsal);
 
   const outWidth = input.width === undefined ? width : input.width;
   const outHeight = input.height === undefined ? height : input.height;
@@ -87,8 +169,10 @@ export function godViewSpec(input = {}, position, width = GODVIEW_DEFAULT_WIDTH,
     cameraAt = [input.cameraAt[0], input.cameraAt[1], input.cameraAt[2]];
   }
 
-  const layout = input.layout === undefined ? (cameraAt ? 'hero' : 'quad') : input.layout;
-  if (!['quad', 'hero', 'iso_top'].includes(layout)) throw new Error('godview layout must be quad, hero or iso_top');
+  let layout = input.layout === undefined ? (rehearsal ? 'rehearse' : cameraAt ? 'hero' : blueprintPreview ? 'compare' : 'quad') : input.layout;
+  if (!['quad', 'hero', 'iso_top', 'compare', 'rehearse'].includes(layout)) throw new Error('godview layout must be quad, hero, iso_top, compare or rehearse');
+  if (layout === 'compare' && !blueprintPreview) layout = cameraAt ? 'hero' : 'quad';
+  if (layout === 'rehearse' && !rehearsal) layout = blueprintPreview ? 'compare' : cameraAt ? 'hero' : 'quad';
 
   const fov = input.fov === undefined ? (cameraAt ? 56 : GODVIEW_DEFAULT_FOV) : input.fov;
   if (!finite(fov) || fov < 25 || fov > 95) throw new Error('godview fov must be 25..95');
@@ -113,6 +197,11 @@ export function godViewSpec(input = {}, position, width = GODVIEW_DEFAULT_WIDTH,
       throw new Error('godview bounds must have non-negative extents <= 256');
     }
     bounds = [x0, y0, z0, x1, y1, z1];
+    explicitBounds = true;
+  } else if (rehearsal) {
+    const [ax, ay, az] = rehearsal.anchor;
+    const [rsx, rsy, rsz] = rehearsal.size;
+    bounds = [ax, ay, az, ax + rsx - 1, ay + rsy - 1, az + rsz - 1];
     explicitBounds = true;
   }
 
@@ -163,6 +252,18 @@ export function godViewSpec(input = {}, position, width = GODVIEW_DEFAULT_WIDTH,
     throw new Error('godview distance must be 4..96');
   }
 
+  const focusFade = input.focusFade === undefined ? !cameraAt : input.focusFade === true;
+  let isolate = input.isolate;
+  if (isolate === undefined) {
+    isolate = focusFade && (explicitBounds || Boolean(blueprintPreview)) ? 'cutout' : 'off';
+  } else if (!['cutout', 'ghost', 'off'].includes(isolate)) {
+    throw new Error('godview isolate must be cutout, ghost or off');
+  }
+  const isolateMargin = input.isolateMargin === undefined ? 3 : input.isolateMargin;
+  if (!finite(isolateMargin) || isolateMargin < 0 || isolateMargin > 16) {
+    throw new Error('godview isolateMargin must be 0..16');
+  }
+
   return {
     layout,
     label: cleanText(input.label, 40) || (cameraAt ? '无人机侦察' : explicitBounds ? '建筑近景' : '周边近景'),
@@ -178,7 +279,12 @@ export function godViewSpec(input = {}, position, width = GODVIEW_DEFAULT_WIDTH,
     distance,
     showBounds: input.showBounds === undefined ? explicitBounds : input.showBounds === true,
     showPlayer: input.showPlayer !== false,
-    focusFade: input.focusFade === undefined ? !cameraAt : input.focusFade === true,
+    focusFade,
+    foliageFade: input.foliageFade !== false,
+    isolate,
+    isolateMargin,
+    blueprintPreview,
+    rehearsal,
     dimension: typeof input.dimension === 'string' && input.dimension.trim() ? cleanText(input.dimension, 48) : null,
     width: outWidth,
     height: outHeight,
@@ -190,6 +296,145 @@ export function godViewPanels(spec) {
   const gap = 4;
   const bodyY = headerH;
   const bodyH = spec.height - headerH;
+
+  if (spec.layout === 'rehearse' && spec.rehearsal) {
+    const halfW = Math.floor((spec.width - gap) / 2);
+    const rightW = spec.width - halfW - gap;
+    const halfH = Math.floor((bodyH - gap) / 2);
+    const bottomH = bodyH - halfH - gap;
+    const m = spec.rehearsal.metrics;
+    const az = spec.azimuthDeg ?? 45;
+    const el = Math.max(22, Math.min(40, spec.elevationDeg || 28));
+    const voidNote = m.voidMoundCount > 0 ? `(含${m.voidMoundCount}土堆)` : '';
+    return {
+      header: { x: 0, y: 0, width: spec.width, height: headerH },
+      panels: [
+        {
+          id: 'rehearse_clear',
+          angleKey: 'rehearse_se',
+          source: 'rehearsal',
+          rehearsalPhase: 'clear',
+          kind: 'perspective',
+          label: `① 清场诊断 · 待清 ${m.clearCount} 格${voidNote}${m.unreachableCount > 0 ? ` · 风险 ${m.unreachableCount}` : ''}`,
+          accent: '#ff6b7a',
+          azimuthDeg: az,
+          elevationDeg: el,
+          viewport: { x: 0, y: bodyY, width: halfW, height: halfH },
+        },
+        {
+          id: 'rehearse_foundation',
+          angleKey: 'rehearse_se',
+          source: 'rehearsal',
+          rehearsalPhase: 'foundation',
+          kind: 'perspective',
+          label: `② 清场托底 · 净台与地基补洞 ${m.foundationCount} 格`,
+          accent: '#ffd166',
+          azimuthDeg: az,
+          elevationDeg: el,
+          viewport: { x: halfW + gap, y: bodyY, width: rightW, height: halfH },
+        },
+        {
+          id: 'rehearse_mid',
+          angleKey: 'rehearse_se',
+          source: 'rehearsal',
+          rehearsalPhase: 'mid_build',
+          kind: 'perspective',
+          label: `③ 中段施工 · 外挂脚手架(蓝) 峰值 ${m.peakScaffolds} 格 + 路径(黄)`,
+          accent: '#38bdf8',
+          azimuthDeg: az,
+          elevationDeg: el,
+          viewport: { x: 0, y: bodyY + halfH + gap, width: halfW, height: bottomH },
+        },
+        {
+          id: 'rehearse_done',
+          angleKey: 'rehearse_se',
+          source: 'rehearsal',
+          rehearsalPhase: 'finished',
+          kind: 'perspective',
+          label: `④ 拆架完工 ${m.builtCount}/${m.buildTargetCount} · 拆架 ${m.tornDownScaffolds}/${m.totalScaffoldsPlaced} · 残留 ${m.leftoverScaffolds}`,
+          accent: m.leftoverScaffolds === 0 && spec.rehearsal.ok ? '#5ef2a8' : '#ff6b7a',
+          azimuthDeg: az,
+          elevationDeg: el,
+          viewport: { x: halfW + gap, y: bodyY + halfH + gap, width: rightW, height: bottomH },
+        },
+      ],
+    };
+  }
+
+  if (spec.layout === 'compare' && spec.blueprintPreview) {
+    const halfW = Math.floor((spec.width - gap) / 2);
+    const rightW = spec.width - halfW - gap;
+    if (spec.cameraAt) {
+      const angleLabel = `机位(${Math.round(spec.cameraAt[0])},${Math.round(spec.cameraAt[1])},${Math.round(spec.cameraAt[2])})`;
+      return {
+        header: { x: 0, y: 0, width: spec.width, height: headerH },
+        dividerX: halfW + Math.floor(gap / 2),
+        panels: [
+          {
+            id: 'hero_design',
+            angleKey: 'hero',
+            source: 'blueprint',
+            kind: 'perspective',
+            label: `蓝图设计 · ${angleLabel}`,
+            accent: '#6de6ff',
+            azimuthDeg: spec.azimuthDeg,
+            elevationDeg: spec.elevationDeg,
+            viewport: { x: 0, y: bodyY, width: halfW, height: bodyH },
+          },
+          {
+            id: 'hero_actual',
+            angleKey: 'hero',
+            source: 'world',
+            kind: 'perspective',
+            label: `现场实景 · ${angleLabel}`,
+            accent: '#8ef5b8',
+            azimuthDeg: spec.azimuthDeg,
+            elevationDeg: spec.elevationDeg,
+            viewport: { x: halfW + gap, y: bodyY, width: rightW, height: bodyH },
+          },
+        ],
+      };
+    }
+    const halfH = Math.floor((bodyH - gap) / 2);
+    const bottomH = bodyH - halfH - gap;
+    const rows = [
+      { y: bodyY, h: halfH, angle: GODVIEW_COMPARE_ANGLES[0] },
+      { y: bodyY + halfH + gap, h: bottomH, angle: GODVIEW_COMPARE_ANGLES[1] },
+    ];
+    const elText = `俯角 ${Math.round(spec.elevationDeg)}°`;
+    const panels = [];
+    for (const row of rows) {
+      panels.push(
+        {
+          id: `${row.angle.id}_design`,
+          angleKey: row.angle.id,
+          source: 'blueprint',
+          kind: 'perspective',
+          label: `蓝图设计 · ${row.angle.label} · ${elText}`,
+          accent: '#6de6ff',
+          azimuthDeg: row.angle.azimuthDeg,
+          elevationDeg: spec.elevationDeg,
+          viewport: { x: 0, y: row.y, width: halfW, height: row.h },
+        },
+        {
+          id: `${row.angle.id}_actual`,
+          angleKey: row.angle.id,
+          source: 'world',
+          kind: 'perspective',
+          label: `现场实景 · ${row.angle.label} · ${elText}`,
+          accent: '#8ef5b8',
+          azimuthDeg: row.angle.azimuthDeg,
+          elevationDeg: spec.elevationDeg,
+          viewport: { x: halfW + gap, y: row.y, width: rightW, height: row.h },
+        },
+      );
+    }
+    return {
+      header: { x: 0, y: 0, width: spec.width, height: headerH },
+      dividerX: halfW + Math.floor(gap / 2),
+      panels,
+    };
+  }
 
   if (spec.layout === 'hero') {
     const label = spec.cameraAt
@@ -389,9 +634,20 @@ function drawHeader(ctx, header, spec, coverage, position, dimension) {
   ] ?? (dimension || '未知维度');
   const [x0, y0, z0, x1, y1, z1] = spec.bounds;
   const [sx, sy, sz] = spec.size;
-  const leftText = spec.cameraAt
-    ? `无人机视角 · ${spec.label}  目标(${Math.round(spec.center[0])},${Math.round(spec.center[1])},${Math.round(spec.center[2])}) · 机位(${Math.round(spec.cameraAt[0])},${Math.round(spec.cameraAt[1])},${Math.round(spec.cameraAt[2])})`
-    : `上帝视角 · ${spec.label}  [${x0},${y0},${z0}]..[${x1},${y1},${z1}] (${sx}×${sy}×${sz})`;
+  const filterTag = spec.isolate === 'cutout'
+    ? '周边遮挡已裁切'
+    : spec.isolate === 'ghost'
+      ? '周边遮挡已透视'
+      : spec.foliageFade
+        ? '前景树叶已透视'
+        : '';
+  const leftText = spec.layout === 'rehearse' && spec.rehearsal
+    ? `虚拟空间施工预演 · ${spec.rehearsal.name || spec.label}  [${x0},${y0},${z0}]..[${x1},${y1},${z1}] (${sx}×${sy}×${sz})  ${spec.rehearsal.ok ? '✓ 预演通过' : '⚠ 检出风险'} · ${spec.rehearsal.metrics.simMs}ms`
+    : spec.layout === 'compare' && spec.blueprintPreview
+    ? `设计对比 · ${spec.label}  [${x0},${y0},${z0}]..[${x1},${y1},${z1}] (${sx}×${sy}×${sz})  左=蓝图3D设计 | 右=同机位实景${filterTag ? ` (${filterTag})` : ''}`
+    : spec.cameraAt
+      ? `无人机视角 · ${spec.label}  目标(${Math.round(spec.center[0])},${Math.round(spec.center[1])},${Math.round(spec.center[2])}) · 机位(${Math.round(spec.cameraAt[0])},${Math.round(spec.cameraAt[1])},${Math.round(spec.cameraAt[2])})${filterTag ? ` · ${filterTag}` : ''}`
+      : `上帝视角 · ${spec.label}  [${x0},${y0},${z0}]..[${x1},${y1},${z1}] (${sx}×${sy}×${sz})${filterTag ? ` · ${filterTag}` : ''}`;
   const rightText = `${dimLabel} · 玩家(${Math.round(position.x)},${Math.round(position.y)},${Math.round(position.z)}) · 已加载区块 ${coverage.meshed}/${coverage.total} · 纯客户端WebGL`;
 
   ctx.font = '700 14px "Segoe UI", "Microsoft YaHei", sans-serif';
@@ -413,12 +669,12 @@ function drawHeader(ctx, header, spec, coverage, position, dimension) {
  * Renders 1 (hero) or 4 (quad / iso_top) elevated 3D viewpoints synchronously without
  * moving the player or requiring any server permission, then restores renderer state.
  */
-export function captureGodView(world, input = {}, { position, dimension, width = GODVIEW_DEFAULT_WIDTH, height = GODVIEW_DEFAULT_HEIGHT, document, cutawayUniforms = null }) {
+export function captureGodView(world, input = {}, { position, dimension, width = GODVIEW_DEFAULT_WIDTH, height = GODVIEW_DEFAULT_HEIGHT, document, cutawayUniforms = null, ensureCutawayMaterials = null }) {
   if (!world?.renderer || !world.sceneOrigin || !world.cameraWorldPos || !world.render || !position) {
     throw new Error('godview renderer unavailable');
   }
   const spec = godViewSpec(input, position, width, height);
-  const { header, panels } = godViewPanels(spec);
+  const { header, panels, dividerX } = godViewPanels(spec);
   const footprintBounds = {
     minX: spec.bounds[0] - 4,
     maxX: spec.bounds[3] + 5,
@@ -426,7 +682,7 @@ export function captureGodView(world, input = {}, { position, dimension, width =
     maxZ: spec.bounds[5] + 5,
   };
   const coverage = overviewCoverage(footprintBounds, world.finishedChunks);
-  if (!coverage.meshed) throw new Error('godview has no meshed terrain in requested bounds');
+  if (!coverage.meshed && spec.layout !== 'rehearse') throw new Error('godview has no meshed terrain in requested bounds');
 
   const minY = world.worldSizeParams?.minY ?? -64;
   const maxY = minY + (world.worldSizeParams?.worldHeight ?? 384);
@@ -437,17 +693,43 @@ export function captureGodView(world, input = {}, { position, dimension, width =
     pos: { ...world.cameraWorldPos },
     origin: [origin.x, origin.y, origin.z],
     fog: world.scene?.fog ?? null,
+    background: world.scene?.background ?? null,
     smartCull: world.reactiveDebugParams?.smartCull,
     render: world.renderer.render,
     entityRender: world.entities?.render,
     onRender: world.onRender,
     cutawayEnabled: cutawayUniforms?.u_lanternCutawayEnabled?.value,
     cutawayReveal: cutawayUniforms?.u_lanternReveal?.value,
+    foliageMaskEnabled: cutawayUniforms?.u_lanternFoliageMaskEnabled?.value,
+    godviewBoxMin: cutawayUniforms?.u_lanternGodviewBoxMin?.value?.clone?.() ?? null,
+    godviewBoxMax: cutawayUniforms?.u_lanternGodviewBoxMax?.value?.clone?.() ?? null,
+    godviewIsolate: cutawayUniforms?.u_lanternGodviewIsolate?.value?.clone?.() ?? null,
   };
 
   const objects = Object.values(world.entities?.entities ?? {});
   const entitySet = new Set([...objects, world.entities?.playerEntity].filter(Boolean));
   const visibility = new Map([...entitySet].map((obj) => [obj, obj.visible]));
+  const extraHidden = [];
+  if (world.scene?.traverse) {
+    world.scene.traverse((obj) => {
+      if (!obj || obj.visible === false) return;
+      if (obj.userData?.lanternCutawayCap === true || obj.userData?.lanternTransparencyOverlay === true) {
+        extraHidden.push([obj, obj.visible]);
+      }
+    });
+  }
+  const skyHidden = [];
+  if (spec.isolate === 'cutout') {
+    for (const skyObj of [
+      world.skyboxRenderer?.mesh,
+      world.skyboxRenderer?.skyMesh,
+      world.skyboxRenderer?.voidMesh,
+      world.starField?.mesh,
+      world.starfield?.mesh,
+    ]) {
+      if (skyObj && skyObj.visible !== false) skyHidden.push([skyObj, skyObj.visible]);
+    }
+  }
 
   const canvas = document.createElement('canvas');
   canvas.width = spec.width;
@@ -459,24 +741,77 @@ export function captureGodView(world, input = {}, { position, dimension, width =
   let activePerspectiveFov = null;
   let activePerspectiveAspect = null;
   let activeFocusFog = null;
+  let activeStudioBg = null;
   let metadata;
+  let bpBundle = null;
+  const rehearsalBundles = new Map();
   const resolvedDimension = spec.dimension || dimension || null;
-  const focusFogColor = old.fog?.color?.clone?.()
-    ?? (world.scene?.background?.isColor ? world.scene.background.clone() : null)
-    ?? new Color(0x0c1622);
+  const studioSlateBg = new Color(0x131f2e);
+  const focusFogColor = spec.isolate === 'cutout'
+    ? studioSlateBg.clone()
+    : (old.fog?.color?.clone?.()
+      ?? (world.scene?.background?.isColor ? world.scene.background.clone() : null)
+      ?? new Color(0x0c1622));
+  const useShaderCutaway = spec.foliageFade || spec.isolate !== 'off';
+  const isolateModeNum = spec.isolate === 'cutout' ? 1 : spec.isolate === 'ghost' ? 2 : 0;
+  const isolateApronXZ = spec.isolateMargin + 0.05;
+  const isolateApronCeiling = Math.max(2.05, Math.min(3.05, spec.size[1] * 0.45 + 0.05));
+  const isolateDepthBelow = 2.05;
 
   try {
+    if (useShaderCutaway) {
+      if (ensureCutawayMaterials) {
+        try { ensureCutawayMaterials(); } catch {}
+      }
+      if (spec.foliageFade) {
+        syncFoliageTileMask(cutawayUniforms, world.resourcesManager?.currentResources?.blocksAtlasJson);
+      } else if (cutawayUniforms?.u_lanternFoliageMaskEnabled) {
+        cutawayUniforms.u_lanternFoliageMaskEnabled.value = 0;
+      }
+    }
+    if (spec.layout === 'compare' && spec.blueprintPreview) {
+      bpBundle = createBlueprintPreviewScene(spec.blueprintPreview);
+    }
+    if (spec.layout === 'rehearse' && spec.rehearsal) {
+      for (const phase of ['clear', 'foundation', 'mid_build', 'finished']) {
+        rehearsalBundles.set(phase, createRehearsalPhaseScene(spec.rehearsal, phase));
+      }
+    }
     if (cutawayUniforms?.u_lanternCutawayEnabled) cutawayUniforms.u_lanternCutawayEnabled.value = 0;
     if (cutawayUniforms?.u_lanternReveal) cutawayUniforms.u_lanternReveal.value = 0;
+    if (cutawayUniforms?.u_lanternGodviewIsolate) cutawayUniforms.u_lanternGodviewIsolate.value.set(0, 0, 0, 0);
     if (!spec.showPlayer) {
       for (const obj of visibility.keys()) obj.visible = false;
+    } else if (spec.isolate === 'cutout') {
+      const [bx0, by0, bz0, bx1, by1, bz1] = spec.bounds;
+      const m = spec.isolateMargin + 0.5;
+      for (const obj of visibility.keys()) {
+        if (obj === world.entities?.playerEntity) continue;
+        const p = obj.position;
+        if (!p) continue;
+        const wx = origin.toWorldX ? origin.toWorldX(p.x) : (p.x + origin.x);
+        const wy = origin.toWorldY ? origin.toWorldY(p.y) : (p.y + origin.y);
+        const wz = origin.toWorldZ ? origin.toWorldZ(p.z) : (p.z + origin.z);
+        if (wx < bx0 - m || wx > bx1 + 1 + m || wz < bz0 - m || wz > bz1 + 1 + m || wy < by0 - 2.5 || wy > by1 + 2.5) {
+          obj.visible = false;
+        }
+      }
     }
+    for (const [obj] of extraHidden) obj.visible = false;
+    for (const [obj] of skyHidden) obj.visible = false;
     if (world.entities) world.entities.render = () => {};
     world.onRender = [];
     if (world.reactiveDebugParams) world.reactiveDebugParams.smartCull = false;
     world.renderer.render = function (scene, camera) {
       if (camera === activeCamera) {
-        if (scene) scene.fog = activeFocusFog;
+        if (scene) {
+          scene.fog = activeFocusFog;
+          if (activeStudioBg) {
+            scene.background = activeStudioBg;
+            for (const [obj] of skyHidden) obj.visible = false;
+          }
+        }
+        for (const [obj] of extraHidden) obj.visible = false;
         // minecraft-renderer overwrites camera.fov inside world.render() from
         // viewer.inWorldRenderingConfig.fov (120deg photo FOV). Enforce our exact
         // architectural close-up FOV and tile aspect right at the draw boundary!
@@ -493,6 +828,7 @@ export function captureGodView(world, input = {}, { position, dimension, width =
     ctx.fillRect(0, 0, spec.width, spec.height);
 
     const renderedPanels = [];
+    const resolvedAngleCam = new Map();
     let cameraAdjusted = false;
 
     for (const panel of panels) {
@@ -518,6 +854,22 @@ export function captureGodView(world, input = {}, { position, dimension, width =
         activePerspectiveFov = null;
         activePerspectiveAspect = null;
         activeFocusFog = null;
+        activeStudioBg = spec.isolate === 'cutout' ? studioSlateBg : null;
+        if (useShaderCutaway && cutawayUniforms?.u_lanternCutawayEnabled && cutawayUniforms?.u_lanternGodviewBoxMin && cutawayUniforms?.u_lanternGodviewBoxMax) {
+          const [bx0, by0, bz0, bx1, by1, bz1] = spec.bounds;
+          cutawayUniforms.u_lanternGodviewBoxMin.value.set(origin.toSceneX(bx0), origin.toSceneY(by0), origin.toSceneZ(bz0));
+          cutawayUniforms.u_lanternGodviewBoxMax.value.set(origin.toSceneX(bx1 + 1), origin.toSceneY(by1 + 1), origin.toSceneZ(bz1 + 1));
+          if (cutawayUniforms.u_lanternGodviewIsolate) {
+            cutawayUniforms.u_lanternGodviewIsolate.value.set(isolateModeNum, isolateApronXZ, isolateApronCeiling, isolateDepthBelow);
+          }
+          cutawayUniforms.u_lanternCutawayEnabled.value = 5;
+          if (cutawayUniforms.u_lanternReveal) cutawayUniforms.u_lanternReveal.value = 1;
+          view.camera.userData = { ...(view.camera.userData ?? {}), offscreenTerrain: true, preserveGodviewCutaway: true };
+        } else {
+          if (cutawayUniforms?.u_lanternCutawayEnabled) cutawayUniforms.u_lanternCutawayEnabled.value = 0;
+          if (cutawayUniforms?.u_lanternReveal) cutawayUniforms.u_lanternReveal.value = 0;
+          if (cutawayUniforms?.u_lanternGodviewIsolate) cutawayUniforms.u_lanternGodviewIsolate.value.set(0, 0, 0, 0);
+        }
         world.camera = activeCamera = view.camera;
         Object.assign(world.cameraWorldPos, { x: at[0], y: at[1], z: at[2] });
         if (world.scene) world.scene.fog = null;
@@ -557,89 +909,148 @@ export function captureGodView(world, input = {}, { position, dimension, width =
           viewport: vp,
         });
       } else {
-        const dist = spec.distance ?? godViewFitDistance(spec.size, spec.fov, aspect, 0.4, panel.elevationDeg, panel.azimuthDeg);
-        const camPos = spec.cameraAt && panel.id === 'hero'
-          ? [...spec.cameraAt]
-          : godViewCameraPosition(spec.center, dist, panel.azimuthDeg, panel.elevationDeg);
-        // Anti-X-ray / canopy-avoidance: keep lens in open air without sky-rocketing out of close-up range
-        const isSolid = (x, y, z) => world.cameraCollisionBlockCache?.isSolidBlock?.(x, y, z) === true;
-        const isOpen = (p) => !isSolid(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]))
-          && !isSolid(Math.floor(p[0]), Math.floor(p[1] + 1), Math.floor(p[2]));
-        if (spec.cameraAt && panel.id === 'hero') {
-          if (isSolid(Math.floor(camPos[0]), Math.floor(camPos[1]), Math.floor(camPos[2]))) {
-            let escaped = false;
-            const rayX = spec.center[0] - camPos[0];
-            const rayY = spec.center[1] - camPos[1];
-            const rayZ = spec.center[2] - camPos[2];
-            const rayLen = Math.max(1e-4, Math.hypot(rayX, rayY, rayZ));
-            for (let step = 1; step <= Math.min(6, Math.floor(rayLen - 1)); step += 1) {
-              const tx = camPos[0] + (rayX / rayLen) * step;
-              const ty = camPos[1] + (rayY / rayLen) * step;
-              const tz = camPos[2] + (rayZ / rayLen) * step;
-              if (!isSolid(Math.floor(tx), Math.floor(ty), Math.floor(tz))) {
-                camPos[0] = tx; camPos[1] = ty; camPos[2] = tz;
-                cameraAdjusted = true;
-                escaped = true;
-                break;
+        const cachedAngle = panel.angleKey ? resolvedAngleCam.get(panel.angleKey) : null;
+        let dist;
+        let camPos;
+        if (cachedAngle) {
+          dist = cachedAngle.dist;
+          camPos = [...cachedAngle.camPos];
+        } else {
+          const fitSize = panel.source === 'rehearsal'
+            ? [spec.size[0] + 2.4, spec.size[1] + 1.2, spec.size[2] + 2.4]
+            : spec.size;
+          dist = spec.distance ?? godViewFitDistance(fitSize, spec.fov, aspect, 0.4, panel.elevationDeg, panel.azimuthDeg);
+          camPos = spec.cameraAt && (panel.id === 'hero' || panel.angleKey === 'hero')
+            ? [...spec.cameraAt]
+            : godViewCameraPosition(spec.center, dist, panel.azimuthDeg, panel.elevationDeg);
+          if (panel.source === 'rehearsal') {
+            if (panel.angleKey) resolvedAngleCam.set(panel.angleKey, { dist, camPos: [...camPos] });
+          } else {
+          // Anti-X-ray / foreground-canopy avoidance: keep both lens AND first few blocks of sightline clear of tree trunks/leaves!
+          const isSolid = (x, y, z) => world.cameraCollisionBlockCache?.isSolidBlock?.(x, y, z) === true;
+          const isOpen = (p) => !isSolid(Math.floor(p[0]), Math.floor(p[1]), Math.floor(p[2]))
+            && !isSolid(Math.floor(p[0]), Math.floor(p[1] + 1), Math.floor(p[2]));
+          const foregroundBlocked = (p) => {
+            if (!isOpen(p)) return 99;
+            const dx = spec.center[0] - p[0];
+            const dy = spec.center[1] - p[1];
+            const dz = spec.center[2] - p[2];
+            const len = Math.max(1e-4, Math.hypot(dx, dy, dz));
+            const maxProbe = Math.max(0, Math.min(len - Math.max(spec.size[0], spec.size[2]) * 0.55, 7));
+            let hits = 0;
+            for (let t = 0.8; t <= maxProbe; t += 1.0) {
+              const px = p[0] + (dx / len) * t;
+              const py = p[1] + (dy / len) * t;
+              const pz = p[2] + (dz / len) * t;
+              if (isSolid(Math.floor(px), Math.floor(py), Math.floor(pz))) hits += 1;
+            }
+            return hits;
+          };
+          if (spec.cameraAt && (panel.id === 'hero' || panel.angleKey === 'hero')) {
+            if (isSolid(Math.floor(camPos[0]), Math.floor(camPos[1]), Math.floor(camPos[2]))) {
+              let escaped = false;
+              const rayX = spec.center[0] - camPos[0];
+              const rayY = spec.center[1] - camPos[1];
+              const rayZ = spec.center[2] - camPos[2];
+              const rayLen = Math.max(1e-4, Math.hypot(rayX, rayY, rayZ));
+              for (let step = 1; step <= Math.min(6, Math.floor(rayLen - 1)); step += 1) {
+                const tx = camPos[0] + (rayX / rayLen) * step;
+                const ty = camPos[1] + (rayY / rayLen) * step;
+                const tz = camPos[2] + (rayZ / rayLen) * step;
+                if (!isSolid(Math.floor(tx), Math.floor(ty), Math.floor(tz))) {
+                  camPos[0] = tx; camPos[1] = ty; camPos[2] = tz;
+                  cameraAdjusted = true;
+                  escaped = true;
+                  break;
+                }
+              }
+              if (!escaped) {
+                for (let lift = 1; lift <= 12; lift += 1) {
+                  if (!isSolid(Math.floor(camPos[0]), Math.floor(camPos[1] + lift), Math.floor(camPos[2]))) {
+                    camPos[1] += lift + 0.35;
+                    cameraAdjusted = true;
+                    break;
+                  }
+                }
               }
             }
-            if (!escaped) {
-              for (let lift = 1; lift <= 12; lift += 1) {
-                if (!isSolid(Math.floor(camPos[0]), Math.floor(camPos[1] + lift), Math.floor(camPos[2]))) {
-                  camPos[1] += lift + 0.35;
+          } else if (spec.isolate === 'off' ? foregroundBlocked(camPos) > 0 : !isOpen(camPos)) {
+            if (spec.isolate !== 'off') {
+              // Foreground walls are cleanly cut away by GPU shader; only lift if the lens itself is buried inside a block.
+              for (let lift = 1; lift <= 8; lift += 1) {
+                if (isOpen([camPos[0], camPos[1] + lift, camPos[2]])) {
+                  camPos[1] += lift + 0.4;
+                  cameraAdjusted = true;
+                  break;
+                }
+              }
+            } else {
+            // Try stepping closer, nudging azimuth slightly, or lifting elevation gently to peek cleanly past foreground jungle trees.
+            const minHoriz = Math.hypot(spec.size[0], spec.size[2]) / 2 + 1.8;
+            const candidates = [
+              ...(dist - 2.0 >= minHoriz ? [godViewCameraPosition(spec.center, dist - 2.0, panel.azimuthDeg, panel.elevationDeg)] : []),
+              ...(dist - 4.0 >= minHoriz ? [godViewCameraPosition(spec.center, dist - 4.0, panel.azimuthDeg, panel.elevationDeg)] : []),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg + 12, panel.elevationDeg),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg - 12, panel.elevationDeg),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg, Math.min(58, panel.elevationDeg + 14)),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg + 22, Math.min(58, panel.elevationDeg + 10)),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg - 22, Math.min(58, panel.elevationDeg + 10)),
+              godViewCameraPosition(spec.center, Math.max(minHoriz, dist - 2.5), panel.azimuthDeg, Math.min(62, panel.elevationDeg + 22)),
+              godViewCameraPosition(spec.center, dist, panel.azimuthDeg, Math.min(68, panel.elevationDeg + 30)),
+            ];
+            let bestPos = camPos;
+            let bestScore = foregroundBlocked(camPos);
+            for (const candidate of candidates) {
+              const score = foregroundBlocked(candidate);
+              if (score < bestScore) {
+                bestScore = score;
+                bestPos = candidate;
+                if (score === 0) break;
+              }
+            }
+            if (bestPos !== camPos) {
+              camPos[0] = bestPos[0]; camPos[1] = bestPos[1]; camPos[2] = bestPos[2];
+              cameraAdjusted = true;
+            } else if (!isOpen(camPos)) {
+              for (let lift = 1; lift <= 8; lift += 1) {
+                const probe = [camPos[0], camPos[1] + lift, camPos[2]];
+                if (isOpen(probe)) {
+                  camPos[1] += lift + 0.6;
                   cameraAdjusted = true;
                   break;
                 }
               }
             }
-          }
-        } else if (!isOpen(camPos)) {
-          // First try stepping 1..3 blocks closer or small azimuth nudge (±10°) so close-up angle stays intact.
-          let escaped = false;
-          const minHoriz = Math.hypot(spec.size[0], spec.size[2]) / 2 + 1.8;
-          for (const candidate of [
-            ...(dist - 1.5 >= minHoriz ? [godViewCameraPosition(spec.center, dist - 1.5, panel.azimuthDeg, panel.elevationDeg)] : []),
-            ...(dist - 3.0 >= minHoriz ? [godViewCameraPosition(spec.center, dist - 3.0, panel.azimuthDeg, panel.elevationDeg)] : []),
-            godViewCameraPosition(spec.center, dist, panel.azimuthDeg + 10, panel.elevationDeg),
-            godViewCameraPosition(spec.center, dist, panel.azimuthDeg - 10, panel.elevationDeg),
-          ]) {
-            if (isOpen(candidate)) {
-              camPos[0] = candidate[0]; camPos[1] = candidate[1]; camPos[2] = candidate[2];
-              cameraAdjusted = true;
-              escaped = true;
-              break;
             }
           }
-          if (!escaped) {
-            let lift = 1;
-            while (lift <= 6) {
-              const probe = [camPos[0], camPos[1] + lift, camPos[2]];
-              if (isOpen(probe)) {
-                camPos[1] += lift + 0.6;
-                cameraAdjusted = true;
-                break;
-              }
-              lift += 1;
-            }
+          if (panel.angleKey) {
+            resolvedAngleCam.set(panel.angleKey, { dist, camPos: [...camPos] });
+          }
           }
         }
         // Studio depth-focus fog: keep the entire building + immediate yard 100% sharp while softening messy far jungle & chunk walls.
         const backRadius = Math.hypot(spec.size[0], spec.size[1], spec.size[2]) / 2;
         const actualDist = Math.hypot(camPos[0] - spec.center[0], camPos[1] - spec.center[1], camPos[2] - spec.center[2]);
         let camFar = 260;
-        if (spec.focusFade && actualDist <= 48) {
-          const fogNear = Math.max(8, actualDist + backRadius + 3.5);
+        if (spec.focusFade && actualDist <= 48 && panel.source !== 'blueprint') {
+          const pad = spec.isolate === 'cutout' ? spec.isolateMargin + 6 : 3.5;
+          const fogNear = Math.max(8, actualDist + backRadius + pad);
           const fogFar = fogNear + Math.max(12, Math.min(24, backRadius * 1.15 + 9));
           activeFocusFog = new Fog(focusFogColor, fogNear, fogFar);
           camFar = fogFar + 8;
         } else {
           activeFocusFog = null;
         }
+        activeStudioBg = panel.source !== 'blueprint' && spec.isolate === 'cutout' ? studioSlateBg : null;
         // Floating origin MUST sit at camPos (matching world.cameraWorldPos & camera.position=(0,0,0))
         // so chunk vertex transforms align pixel-for-pixel with perspective projection and wireframe overlays!
         origin.update(camPos[0], camPos[1], camPos[2]);
         const cam = new PerspectiveCamera(spec.fov, aspect, 0.2, camFar);
-        cam.userData = { ...(cam.userData ?? {}), offscreenTerrain: true };
+        cam.userData = {
+          ...(cam.userData ?? {}),
+          offscreenTerrain: true,
+          ...(panel.source !== 'blueprint' && useShaderCutaway ? { preserveGodviewCutaway: true } : {}),
+        };
         cam.position.set(0, 0, 0);
         cam.up.set(0, 1, 0);
         cam.lookAt(
@@ -649,25 +1060,76 @@ export function captureGodView(world, input = {}, { position, dimension, width =
         );
         cam.updateProjectionMatrix();
         cam.updateMatrixWorld(true);
-        activePerspectiveFov = spec.fov;
-        activePerspectiveAspect = aspect;
-        world.camera = activeCamera = cam;
-        Object.assign(world.cameraWorldPos, { x: camPos[0], y: camPos[1], z: camPos[2] });
-        if (world.scene) world.scene.fog = activeFocusFog;
-        world.render();
-        cam.fov = spec.fov;
-        cam.aspect = aspect;
-        cam.updateProjectionMatrix();
-        cam.updateMatrixWorld(true);
-        ctx.drawImage(world.renderer.domElement, vp.x, vp.y, vp.width, vp.height);
 
-        if (spec.showBounds) drawWireframeBounds(ctx, spec.bounds, cam, origin, vp);
-        if (spec.showPlayer) drawPlayerPin(ctx, position, cam, origin, vp);
-        drawCompassArrow(ctx, panel.azimuthDeg, vp);
+        if (panel.source === 'rehearsal' && spec.rehearsal && rehearsalBundles.has(panel.rehearsalPhase)) {
+          const rBundle = rehearsalBundles.get(panel.rehearsalPhase);
+          const [ax, ay, az] = spec.rehearsal.anchor;
+          rBundle.group.position.set(origin.toSceneX(ax), origin.toSceneY(ay), origin.toSceneZ(az));
+          rBundle.group.updateMatrixWorld(true);
+          activeCamera = null;
+          activePerspectiveFov = null;
+          activePerspectiveAspect = null;
+          const prevAutoClear = world.renderer.autoClear;
+          if (typeof prevAutoClear === 'boolean') world.renderer.autoClear = true;
+          world.renderer.setScissorTest?.(false);
+          world.renderer.clear?.();
+          old.render.call(world.renderer, rBundle.scene, cam);
+          if (typeof prevAutoClear === 'boolean') world.renderer.autoClear = prevAutoClear;
+          ctx.drawImage(world.renderer.domElement, vp.x, vp.y, vp.width, vp.height);
+          if (spec.showBounds) drawWireframeBounds(ctx, spec.bounds, cam, origin, vp);
+          drawCompassArrow(ctx, panel.azimuthDeg, vp);
+        } else if (panel.source === 'blueprint' && bpBundle && spec.blueprintPreview) {
+          const [ax, ay, az] = spec.blueprintPreview.anchor;
+          bpBundle.group.position.set(origin.toSceneX(ax), origin.toSceneY(ay), origin.toSceneZ(az));
+          bpBundle.group.updateMatrixWorld(true);
+          activeCamera = null;
+          activePerspectiveFov = null;
+          activePerspectiveAspect = null;
+          const prevAutoClear = world.renderer.autoClear;
+          if (typeof prevAutoClear === 'boolean') world.renderer.autoClear = true;
+          world.renderer.setScissorTest?.(false);
+          world.renderer.clear?.();
+          old.render.call(world.renderer, bpBundle.scene, cam);
+          if (typeof prevAutoClear === 'boolean') world.renderer.autoClear = prevAutoClear;
+          ctx.drawImage(world.renderer.domElement, vp.x, vp.y, vp.width, vp.height);
+          if (spec.showBounds) drawWireframeBounds(ctx, spec.bounds, cam, origin, vp);
+          drawCompassArrow(ctx, panel.azimuthDeg, vp);
+        } else {
+          if (useShaderCutaway && cutawayUniforms?.u_lanternCutawayEnabled && cutawayUniforms?.u_lanternGodviewBoxMin && cutawayUniforms?.u_lanternGodviewBoxMax) {
+            const [bx0, by0, bz0, bx1, by1, bz1] = spec.bounds;
+            cutawayUniforms.u_lanternGodviewBoxMin.value.set(origin.toSceneX(bx0), origin.toSceneY(by0), origin.toSceneZ(bz0));
+            cutawayUniforms.u_lanternGodviewBoxMax.value.set(origin.toSceneX(bx1 + 1), origin.toSceneY(by1 + 1), origin.toSceneZ(bz1 + 1));
+            if (cutawayUniforms.u_lanternGodviewIsolate) {
+              cutawayUniforms.u_lanternGodviewIsolate.value.set(isolateModeNum, isolateApronXZ, isolateApronCeiling, isolateDepthBelow);
+            }
+            cutawayUniforms.u_lanternCutawayEnabled.value = 4;
+            if (cutawayUniforms.u_lanternReveal) cutawayUniforms.u_lanternReveal.value = 1;
+          } else {
+            if (cutawayUniforms?.u_lanternCutawayEnabled) cutawayUniforms.u_lanternCutawayEnabled.value = 0;
+            if (cutawayUniforms?.u_lanternReveal) cutawayUniforms.u_lanternReveal.value = 0;
+            if (cutawayUniforms?.u_lanternGodviewIsolate) cutawayUniforms.u_lanternGodviewIsolate.value.set(0, 0, 0, 0);
+          }
+          activePerspectiveFov = spec.fov;
+          activePerspectiveAspect = aspect;
+          world.camera = activeCamera = cam;
+          Object.assign(world.cameraWorldPos, { x: camPos[0], y: camPos[1], z: camPos[2] });
+          if (world.scene) world.scene.fog = activeFocusFog;
+          world.render();
+          cam.fov = spec.fov;
+          cam.aspect = aspect;
+          cam.updateProjectionMatrix();
+          cam.updateMatrixWorld(true);
+          ctx.drawImage(world.renderer.domElement, vp.x, vp.y, vp.width, vp.height);
+
+          if (spec.showBounds) drawWireframeBounds(ctx, spec.bounds, cam, origin, vp);
+          if (spec.showPlayer) drawPlayerPin(ctx, position, cam, origin, vp);
+          drawCompassArrow(ctx, panel.azimuthDeg, vp);
+        }
 
         renderedPanels.push({
           id: panel.id,
           kind: panel.kind,
+          ...(panel.source ? { source: panel.source } : {}),
           label: panel.label,
           azimuthDeg: panel.azimuthDeg,
           elevationDeg: panel.elevationDeg,
@@ -685,6 +1147,17 @@ export function captureGodView(world, input = {}, { position, dimension, width =
       drawBadge(ctx, panel.label, vp.x + 8, vp.y + 8, panel.accent, 'rgba(8,18,26,0.84)', vp.width - 56, 12);
     }
 
+    if (dividerX) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(109, 230, 255, 0.65)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(dividerX, header.height);
+      ctx.lineTo(dividerX, spec.height);
+      ctx.stroke();
+      ctx.restore();
+    }
+
     drawHeader(ctx, header, spec, coverage, position, resolvedDimension);
 
     metadata = {
@@ -695,6 +1168,10 @@ export function captureGodView(world, input = {}, { position, dimension, width =
       height: spec.height,
       layout: spec.layout,
       cameraMode: spec.cameraMode,
+      ...(bpBundle ? { hasBlueprintCompare: true } : {}),
+      ...(spec.layout === 'rehearse' && spec.rehearsal ? { hasRehearsalStoryboard: true, rehearsalOk: spec.rehearsal.ok } : {}),
+      ...(spec.foliageFade ? { foliageFade: true } : {}),
+      ...(spec.isolate !== 'off' ? { isolate: spec.isolate } : {}),
       ...(cameraAdjusted ? { cameraAdjusted: true } : {}),
       fov: spec.fov,
       elevationDeg: spec.elevationDeg,
@@ -718,21 +1195,40 @@ export function captureGodView(world, input = {}, { position, dimension, width =
       layers: 'full-3d-exterior',
     };
   } finally {
+    bpBundle?.dispose();
+    for (const rb of rehearsalBundles.values()) rb?.dispose();
     if (cutawayUniforms?.u_lanternCutawayEnabled && old.cutawayEnabled !== undefined) {
       cutawayUniforms.u_lanternCutawayEnabled.value = old.cutawayEnabled;
     }
     if (cutawayUniforms?.u_lanternReveal && old.cutawayReveal !== undefined) {
       cutawayUniforms.u_lanternReveal.value = old.cutawayReveal;
     }
+    if (cutawayUniforms?.u_lanternFoliageMaskEnabled && old.foliageMaskEnabled !== undefined) {
+      cutawayUniforms.u_lanternFoliageMaskEnabled.value = old.foliageMaskEnabled;
+    }
+    if (cutawayUniforms?.u_lanternGodviewBoxMin && old.godviewBoxMin) {
+      cutawayUniforms.u_lanternGodviewBoxMin.value.copy(old.godviewBoxMin);
+    }
+    if (cutawayUniforms?.u_lanternGodviewBoxMax && old.godviewBoxMax) {
+      cutawayUniforms.u_lanternGodviewBoxMax.value.copy(old.godviewBoxMax);
+    }
+    if (cutawayUniforms?.u_lanternGodviewIsolate && old.godviewIsolate) {
+      cutawayUniforms.u_lanternGodviewIsolate.value.copy(old.godviewIsolate);
+    }
     world.renderer.render = old.render;
     world.camera = old.camera;
     Object.assign(world.cameraWorldPos, old.pos);
     origin.update(...old.origin);
-    if (world.scene) world.scene.fog = old.fog;
+    if (world.scene) {
+      world.scene.fog = old.fog;
+      world.scene.background = old.background;
+    }
     if (world.reactiveDebugParams) world.reactiveDebugParams.smartCull = old.smartCull;
     if (world.entities) world.entities.render = old.entityRender;
     world.onRender = old.onRender;
     for (const [obj, vis] of visibility) obj.visible = vis;
+    for (const [obj, vis] of extraHidden) obj.visible = vis;
+    for (const [obj, vis] of skyHidden) obj.visible = vis;
     world.render();
   }
 

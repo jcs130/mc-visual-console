@@ -632,6 +632,22 @@ body[data-viewer-clean="true"] .agent-vlm-pip{display:none!important}
 body[data-viewer-clean="true"] .godview-showcase-badge{display:none!important}
 .godview-showcase-pill{position:fixed;z-index:16;top:58px;left:50%;transform:translateX(-50%);display:flex;align-items:center;gap:8px;padding:7px 13px;border:1px solid #6de6ff88;border-radius:999px;background:#0e2431eb;color:#ebfbff;font:600 12px/1.2 "Microsoft YaHei",system-ui;text-decoration:none;box-shadow:0 6px 20px #0008;cursor:pointer}
 .godview-showcase-pill:hover{background:#16384bf5;border-color:#ffd166}
+.godview-rehearsal-bar{position:fixed;z-index:15;left:50%;bottom:74px;transform:translateX(-50%);display:grid;gap:6px;width:min(520px,calc(100vw - 28px));padding:10px 14px;border:1px solid #38bdf888;border-left:4px solid #38bdf8;border-radius:12px;background:linear-gradient(135deg,#0c1c2aeb,#12293be6);box-shadow:0 10px 28px #0009;color:#edf8ff;font-family:"Microsoft YaHei",system-ui,sans-serif}
+.godview-rehearsal-bar[hidden]{display:none!important}
+.godview-rehearsal-head{display:flex;align-items:center;gap:8px;font-size:12px}
+.godview-rehearsal-head strong{color:#f0fbff;font-size:13px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.godview-rehearsal-phase{padding:2px 8px;border-radius:999px;background:#38bdf826;border:1px solid #38bdf870;color:#7ee2ff;font-size:11px;font-weight:700;white-space:nowrap}
+.godview-rehearsal-head output{margin-left:auto;font:600 11px/1 monospace;color:#a8d5e5;white-space:nowrap}
+.godview-rehearsal-close{width:24px;height:24px;padding:0;border:1px solid #59829677;border-radius:6px;background:#172e3e;color:#cfe7f3;cursor:pointer;font-size:12px;line-height:1}
+.godview-rehearsal-close:hover{background:#29495e;border-color:#ff7b89;color:#fff}
+.godview-rehearsal-controls{display:flex;align-items:center;gap:8px}
+.godview-rehearsal-controls button{min-width:46px;height:28px;padding:0 10px;border:1px solid #4e7d94;border-radius:7px;background:#193547;color:#e8f8ff;font:600 12px/1 "Microsoft YaHei",system-ui;cursor:pointer}
+.godview-rehearsal-controls button:hover{background:#24506b;border-color:#6de6ff}
+.godview-rehearsal-controls input[type=range]{flex:1;accent-color:#38bdf8;cursor:ew-resize}
+.godview-rehearsal-jumps{display:flex;flex-wrap:wrap;gap:5px}
+.godview-rehearsal-jumps button{flex:1 1 auto;padding:4px 7px;border:1px solid #486f8477;border-radius:6px;background:#132735;color:#c3e4f2;font:600 11px/1.2 "Microsoft YaHei",system-ui;cursor:pointer}
+.godview-rehearsal-jumps button:hover{background:#1f4055;border-color:#6de6ff;color:#fff}
+body[data-viewer-clean="true"] .godview-rehearsal-bar{display:none!important}
 .viewer-appearance-settings .viewer-scene-panel{position:fixed;top:var(--appearance-panel-top,51px);right:12px;width:min(360px,calc(100vw - 24px));max-height:calc(100dvh - var(--appearance-panel-top,51px) - 12px);overflow:auto;overflow-wrap:anywhere}
 .viewer-appearance-settings .viewer-scene-panel label{display:grid;grid-template-columns:minmax(0,1fr);justify-content:stretch;gap:6px}
 .viewer-appearance-settings .viewer-scene-panel select{max-width:100%;width:100%;box-sizing:border-box}

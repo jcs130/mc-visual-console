@@ -80,23 +80,62 @@ export function createObserverTransparency(world, uniforms) {
       mesh.visible = visible && uniforms.u_lanternReveal.value > 0;
     }
   }
+  let overlaysHidden = true;
+  function hideAll() {
+    if (overlaysHidden) return;
+    overlaysHidden = true;
+    for (const record of records.values()) {
+      record.depth.visible = false;
+      record.colour.visible = false;
+    }
+  }
+  function collectTerrainNodes() {
+    const manager = world?.chunkMeshManager;
+    if (!manager) return null;
+    const roots = [];
+    for (const buffer of [manager.globalLegacyBuffer, manager.globalLegacyBlendBuffer, manager.globalBlockBuffer]) {
+      if (buffer?.mesh) roots.push(buffer.mesh);
+    }
+    const sections = manager.sectionObjects;
+    if (sections && typeof sections === 'object') {
+      for (const key in sections) {
+        const sec = sections[key];
+        if (!sec) continue;
+        if (sec.mesh) roots.push(sec.mesh);
+        if (sec.shaderMesh) roots.push(sec.shaderMesh);
+        if (sec.blendMesh) roots.push(sec.blendMesh);
+        if (sec.isMesh) roots.push(sec);
+      }
+    }
+    return roots;
+  }
   return {
     diagnostics,
     withOpaqueTerrain(draw) {
       const reveal=uniforms.u_lanternReveal.value,enabled=uniforms.u_lanternCutawayEnabled.value;
       try {
         uniforms.u_lanternReveal.value=0;uniforms.u_lanternCutawayEnabled.value=0;
-        for(const record of records.values())sync(record);
+        hideAll();
         return draw();
       } finally {
         uniforms.u_lanternReveal.value=reveal;uniforms.u_lanternCutawayEnabled.value=enabled;
-        for(const record of records.values())sync(record);
+        if (reveal > 0.001) {
+          overlaysHidden = false;
+          for(const record of records.values())sync(record);
+        }
       }
     },
     update() {
+      // Outdoors (reveal <= 0): never clone overlay meshes/materials or traverse 3,000+ entity bone nodes!
+      // Eliminates ~200ms Three.js initMaterial/getProgramInfoLog shader-compile stalls during normal outdoor play.
+      if (!(uniforms.u_lanternReveal.value > 0.001)) {
+        hideAll();
+        return;
+      }
+      overlaysHidden = false;
       const active = new Set();
-      function visit(node) {
-        if (node.userData?.lanternTransparencyOverlay || node.userData?.lanternCutawayCap) return;
+      function checkMesh(node) {
+        if (!node || node.userData?.lanternTransparencyOverlay || node.userData?.lanternCutawayCap) return;
         const materials = Array.isArray(node.material) ? node.material : [node.material];
         if (node.isMesh && !node.isSkinnedMesh && materials.length && materials.every(m => m?.userData?.lanternVisibilityVersion === CUTAWAY_MATERIAL_VERSION)) {
           active.add(node);
@@ -105,15 +144,32 @@ export function createObserverTransparency(world, uniforms) {
           if (!record) records.set(node, record = { source: node, material: node.material, depth: clonePass(node, true), colour: clonePass(node, false) });
           sync(record);
         }
-        // Snapshot: clonePass appends observer meshes to this scene.
-        for (const child of [...node.children]) visit(child);
       }
-      visit(world.scene);
+      const terrainNodes = collectTerrainNodes();
+      if (terrainNodes && terrainNodes.length > 0) {
+        for (let i = 0; i < terrainNodes.length; i++) checkMesh(terrainNodes[i]);
+      } else {
+        function visit(node) {
+          if (node.userData?.lanternTransparencyOverlay || node.userData?.lanternCutawayCap) return;
+          checkMesh(node);
+          const children = node.children;
+          for (let i = 0, len = children.length; i < len; i++) visit(children[i]);
+        }
+        visit(world.scene);
+      }
       for (const [source, record] of records) if (!active.has(source)) { release(record); records.delete(source); }
       diagnostics.surfaces = records.size;
       diagnostics.updates = ++updates;
     },
-    sync() { for (const record of records.values()) sync(record); },
-    dispose() { for (const record of records.values()) release(record); records.clear(); diagnostics.surfaces = 0; },
+    sync() {
+      if (records.size === 0) return;
+      if (!(uniforms.u_lanternReveal.value > 0.001)) {
+        hideAll();
+        return;
+      }
+      overlaysHidden = false;
+      for (const record of records.values()) sync(record);
+    },
+    dispose() { for (const record of records.values()) release(record); records.clear(); diagnostics.surfaces = 0; overlaysHidden = true; },
   };
 }

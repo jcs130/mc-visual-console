@@ -8,11 +8,10 @@ import {
   godViewCameraPosition,
   godViewFitDistance,
 } from './godview-capture.js';
+import { createLiveRehearsalGroup } from './blueprint-3d-preview.js';
 
 const STORAGE_KEY = 'minecraft.viewer.godview.v2';
 const clamp = (v, lo, hi, fallback) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : fallback);
-const validCoordinate = n => Number.isFinite(n) && Math.abs(n) <= 30_000_000;
-const point = v => Array.isArray(v) && v.length === 3 && v.every(validCoordinate);
 
 export function normalizeGodViewPrefs(value) {
   const v = value && typeof value === 'object' ? value : {};
@@ -35,16 +34,15 @@ function sanitizeBuilding(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const key = typeof raw.key === 'string' ? raw.key.trim().slice(0, 48) : '';
   if (!key) return null;
-  const anchor = point(raw.anchor) ? raw.anchor : null;
-  const size = point(raw.size) && raw.size.every(n => n > 0) ? raw.size : null;
-  const bounds = Array.isArray(raw.bounds) && raw.bounds.length === 6 && raw.bounds.every(validCoordinate)
+  const anchor = Array.isArray(raw.anchor) && raw.anchor.length === 3 && raw.anchor.every(Number.isFinite) ? raw.anchor : null;
+  const size = Array.isArray(raw.size) && raw.size.length === 3 && raw.size.every((n) => Number.isFinite(n) && n > 0) ? raw.size : null;
+  const bounds = Array.isArray(raw.bounds) && raw.bounds.length === 6 && raw.bounds.every(Number.isFinite)
     ? [...raw.bounds]
     : anchor && size
       ? [anchor[0], anchor[1], anchor[2], anchor[0] + size[0] - 1, anchor[1] + size[1] - 1, anchor[2] + size[2] - 1]
       : null;
-  if (!bounds || !bounds.every(validCoordinate)) return null;
+  if (!bounds) return null;
   const resolvedSize = [bounds[3] - bounds[0] + 1, bounds[4] - bounds[1] + 1, bounds[5] - bounds[2] + 1];
-  if (resolvedSize.some(n => n < 1 || n > 512)) return null;
   const center = [
     (bounds[0] + bounds[3] + 1) / 2,
     (bounds[1] + bounds[4] + 1) / 2,
@@ -138,6 +136,14 @@ export function installGodViewController({
   let rafId = null;
   let wireframeGroup = null;
   let wireframeKey = '';
+  let liveRehearsal = null; // { ctrl, payload, playing, speed, stepFloat }
+  let rehearsalBar = null;
+  let rehearsalTitleEl = null;
+  let rehearsalPhaseEl = null;
+  let rehearsalPlayBtn = null;
+  let rehearsalSpeedBtn = null;
+  let rehearsalSlider = null;
+  let rehearsalCounterEl = null;
   let patchedRenderer = null;
   let originalRender = null;
   let fogRender = null;
@@ -247,6 +253,77 @@ export function installGodViewController({
     badge.setAttribute('aria-live', 'polite');
     badgeTitle = make('strong', badge, '上帝视角 · 建筑展示');
     badgeMeta = make('small', badge, '纯客户端 3D 鸟瞰');
+
+    rehearsalBar = make('section', document.body, '', 'godview-rehearsal-bar');
+    rehearsalBar.hidden = true;
+    rehearsalBar.setAttribute('aria-label', '施工预演三维播放器');
+    const rTop = make('div', rehearsalBar, '', 'godview-rehearsal-head');
+    rehearsalTitleEl = make('strong', rTop, '施工预演');
+    rehearsalPhaseEl = make('span', rTop, '', 'godview-rehearsal-phase');
+    rehearsalCounterEl = make('output', rTop, '0 / 0');
+    const rClose = make('button', rTop, '✕', 'godview-rehearsal-close');
+    rClose.type = 'button';
+    rClose.title = '关闭三维施工预演';
+    listen(rClose, 'click', () => clearRehearsal());
+
+    const rMid = make('div', rehearsalBar, '', 'godview-rehearsal-controls');
+    rehearsalPlayBtn = make('button', rMid, '暂停');
+    rehearsalPlayBtn.type = 'button';
+    listen(rehearsalPlayBtn, 'click', () => {
+      if (!liveRehearsal) return;
+      if (!liveRehearsal.playing && liveRehearsal.stepFloat >= liveRehearsal.ctrl.totalSteps) {
+        liveRehearsal.stepFloat = 0;
+      }
+      liveRehearsal.playing = !liveRehearsal.playing;
+      syncRehearsalUi();
+      scheduleTick();
+    });
+    rehearsalSlider = make('input', rMid);
+    rehearsalSlider.type = 'range';
+    rehearsalSlider.min = '0';
+    rehearsalSlider.max = '100';
+    rehearsalSlider.step = '1';
+    rehearsalSlider.value = '0';
+    rehearsalSlider.setAttribute('aria-label', '预演进度');
+    listen(rehearsalSlider, 'input', () => {
+      if (!liveRehearsal) return;
+      liveRehearsal.playing = false;
+      liveRehearsal.stepFloat = Number(rehearsalSlider.value) || 0;
+      liveRehearsal.ctrl.setStep(liveRehearsal.stepFloat);
+      syncRehearsalUi();
+      scheduleTick();
+    });
+    rehearsalSpeedBtn = make('button', rMid, '4x');
+    rehearsalSpeedBtn.type = 'button';
+    rehearsalSpeedBtn.title = '切换预演倍速';
+    const speedTiers = [1, 4, 12];
+    listen(rehearsalSpeedBtn, 'click', () => {
+      if (!liveRehearsal) return;
+      const idx = speedTiers.indexOf(liveRehearsal.speed);
+      liveRehearsal.speed = speedTiers[(idx + 1) % speedTiers.length];
+      syncRehearsalUi();
+    });
+
+    const rPhases = make('div', rehearsalBar, '', 'godview-rehearsal-jumps');
+    for (const [phaseKey, label] of [
+      ['clear', '① 清场'],
+      ['foundation', '② 托底'],
+      ['build', '③ 施工+脚手架'],
+      ['teardown', '④ 拆架'],
+      ['done', '✓ 完工'],
+    ]) {
+      const btn = make('button', rPhases, label);
+      btn.type = 'button';
+      listen(btn, 'click', () => {
+        if (!liveRehearsal) return;
+        liveRehearsal.playing = false;
+        const targetStep = liveRehearsal.ctrl.phaseStarts?.[phaseKey] ?? 0;
+        liveRehearsal.stepFloat = targetStep;
+        liveRehearsal.ctrl.setStep(targetStep);
+        syncRehearsalUi();
+        scheduleTick();
+      });
+    }
 
     root = make('details', document.body, '', 'viewer-scene-settings viewer-camera-settings viewer-godview-settings');
     const summary = make('summary', root, '上帝视角设置');
@@ -463,6 +540,87 @@ export function installGodViewController({
       pauseBtn.textContent = paused ? '继续环绕' : '暂停环绕';
       pauseBtn.disabled = prefs.preset !== 'orbit';
     }
+  }
+
+  function syncRehearsalUi() {
+    if (!rehearsalBar) return;
+    if (!liveRehearsal) {
+      rehearsalBar.hidden = true;
+      return;
+    }
+    rehearsalBar.hidden = false;
+    const total = liveRehearsal.ctrl.totalSteps;
+    const step = Math.max(0, Math.min(total, Math.floor(liveRehearsal.stepFloat)));
+    const pct = total > 0 ? Math.round((step / total) * 100) : 100;
+    if (rehearsalTitleEl) {
+      rehearsalTitleEl.textContent = `施工预演 · ${liveRehearsal.payload.name || liveRehearsal.payload.key}`;
+    }
+    if (rehearsalPhaseEl) {
+      rehearsalPhaseEl.textContent = liveRehearsal.ctrl.getPhaseLabel(step);
+    }
+    if (rehearsalCounterEl) {
+      rehearsalCounterEl.textContent = `${step}/${total} (${pct}%)`;
+    }
+    if (rehearsalSlider) {
+      rehearsalSlider.max = String(total);
+      rehearsalSlider.value = String(step);
+    }
+    if (rehearsalPlayBtn) {
+      rehearsalPlayBtn.textContent = liveRehearsal.playing ? '暂停' : step >= total ? '重播' : '播放';
+    }
+    if (rehearsalSpeedBtn) {
+      rehearsalSpeedBtn.textContent = `${liveRehearsal.speed}x`;
+    }
+  }
+
+  function clearRehearsal() {
+    if (liveRehearsal) {
+      liveRehearsal.ctrl.dispose();
+      liveRehearsal = null;
+    }
+    syncRehearsalUi();
+    scheduleTick();
+  }
+
+  function mountRehearsal(rehearsalPayload) {
+    clearRehearsal();
+    if (!rehearsalPayload || rehearsalPayload.schema !== 'mc-rehearsal/v1') return;
+    const ctrl = createLiveRehearsalGroup(rehearsalPayload);
+    liveRehearsal = {
+      ctrl,
+      payload: rehearsalPayload,
+      playing: true,
+      speed: 4,
+      stepFloat: 0,
+    };
+    const world = getWorld();
+    if (world?.scene && ctrl.group.parent !== world.scene) {
+      world.scene.add(ctrl.group);
+    }
+    syncRehearsalUi();
+  }
+
+  function updateRehearsalOverlay(world, dt) {
+    if (!liveRehearsal || !world?.scene || !world.sceneOrigin) return;
+    const { ctrl } = liveRehearsal;
+    if (ctrl.group.parent !== world.scene) {
+      world.scene.add(ctrl.group);
+    }
+    if (liveRehearsal.playing && ctrl.totalSteps > 0) {
+      const stepsPerSec = 6 * liveRehearsal.speed;
+      liveRehearsal.stepFloat = Math.min(ctrl.totalSteps, liveRehearsal.stepFloat + stepsPerSec * dt);
+      ctrl.setStep(liveRehearsal.stepFloat);
+      if (liveRehearsal.stepFloat >= ctrl.totalSteps) {
+        liveRehearsal.playing = false;
+      }
+      syncRehearsalUi();
+    }
+    const [ax, ay, az] = ctrl.anchor;
+    ctrl.group.position.set(
+      world.sceneOrigin.toSceneX(ax),
+      world.sceneOrigin.toSceneY(ay),
+      world.sceneOrigin.toSceneZ(az),
+    );
   }
 
   function updateWireframe(world, active) {
@@ -697,6 +855,7 @@ export function installGodViewController({
     world.camera.updateMatrixWorld(true);
 
     updateWireframe(world, active);
+    updateRehearsalOverlay(world, dt);
 
     if (badgeTitle && badgeMeta) {
       const titleText = isDroneFollow
@@ -727,7 +886,7 @@ export function installGodViewController({
     if (disposed || document.hidden) return;
     applyFrame(now);
     const needsLoop = (prefs.preset === 'orbit' && !paused) || activeKeys.size > 0 || drag !== null
-      || (smoothTarget !== null);
+      || (smoothTarget !== null) || Boolean(liveRehearsal?.playing);
     if (needsLoop) rafId = window.requestAnimationFrame(tick);
   }
 
@@ -744,7 +903,7 @@ export function installGodViewController({
   });
 
   function setBuildings(list) {
-    buildings = Array.isArray(list) ? list.slice(0, 64).map(sanitizeBuilding).filter(Boolean) : [];
+    buildings = Array.isArray(list) ? list.map(sanitizeBuilding).filter(Boolean) : [];
     rebuildTargetOptions();
     syncUi();
     scheduleTick();
@@ -752,7 +911,8 @@ export function installGodViewController({
 
   function applyShowcase(event) {
     const parsed = sanitizeBuilding(event);
-    const hasDrone = point(event?.cameraAt) && point(event?.target);
+    const hasDrone = Array.isArray(event?.cameraAt) && event.cameraAt.length === 3 && event.cameraAt.every(Number.isFinite)
+      && Array.isArray(event?.target) && event.target.length === 3 && event.target.every(Number.isFinite);
     if (!parsed && !hasDrone) return;
     if (hasDrone) {
       const target = [...event.target];
@@ -793,6 +953,9 @@ export function installGodViewController({
       scheduleTick();
       return;
     }
+    if (event?.rehearsal?.schema === 'mc-rehearsal/v1') {
+      mountRehearsal(event.rehearsal);
+    }
     showcaseOverride = {
       ...parsed,
       expiresAt: Number.isFinite(event?.durationMs) && event.durationMs > 0
@@ -815,6 +978,7 @@ export function installGodViewController({
     smoothElevation = null;
     manualOffset = { x: 0, y: 0, z: 0 };
     liveFocusRange = null;
+    clearRehearsal();
     disposeGroup(wireframeGroup);
     wireframeGroup = null;
     wireframeKey = '';
@@ -828,10 +992,15 @@ export function installGodViewController({
     rafId = null;
     disposeGroup(wireframeGroup);
     wireframeGroup = null;
+    if (liveRehearsal) {
+      liveRehearsal.ctrl.dispose();
+      liveRehearsal = null;
+    }
     detachFogLift();
     for (const [el, event, fn, opts] of listeners) el.removeEventListener(event, fn, opts);
     root?.remove();
     badge?.remove();
+    rehearsalBar?.remove();
   }
 
   rebuildTargetOptions();
@@ -844,6 +1013,16 @@ export function installGodViewController({
     setBuildings,
     applyShowcase,
     resetScene,
+    setRehearsalStep: (step) => {
+      if (!liveRehearsal) return false;
+      liveRehearsal.playing = false;
+      liveRehearsal.stepFloat = Number(step) || 0;
+      liveRehearsal.ctrl.setStep(liveRehearsal.stepFloat);
+      syncRehearsalUi();
+      scheduleTick();
+      return true;
+    },
+    clearRehearsal,
     getState: () => ({
       preset: prefs.preset,
       azimuthDeg: prefs.azimuthDeg,
@@ -853,6 +1032,9 @@ export function installGodViewController({
       paused,
       showBounds: prefs.showBounds,
       buildings: buildings.length,
+      rehearsalActive: Boolean(liveRehearsal),
+      rehearsalStep: liveRehearsal ? Math.floor(liveRehearsal.stepFloat) : null,
+      rehearsalTotal: liveRehearsal ? liveRehearsal.ctrl.totalSteps : null,
     }),
     dispose,
   };

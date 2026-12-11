@@ -825,8 +825,9 @@ const socket = io({
   transports: ["websocket", "polling"],
 });
 const showAgentVlm = queryValue("agentVlm") === "1";
+const hideAgentVlm = queryValue("agentVlm") === "0";
 installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
-  toolbarHidden:isObsOverlay,showPip:showAgentVlm});
+  toolbarHidden:isObsOverlay,showPip:!isPhotoView && !hideAgentVlm && (!isObsOverlay || showAgentVlm)});
 // Opt-in, loopback-only diagnostics: counts/errors only, never chat/audio.
 if(showChunkDiagnostics&&location.port==='7794'){
  const epoch=Date.now(),errors=[],observed=new WeakSet();let last=performance.now(),disconnect=null;
@@ -926,7 +927,9 @@ function showGodViewShowcasePill(event) {
     godViewShowcasePill.href = "/godview/";
     document.body.append(godViewShowcasePill);
   }
-  godViewShowcasePill.textContent = `上帝视角查看「${label}」 →`;
+  godViewShowcasePill.textContent = event?.rehearsal?.schema === "mc-rehearsal/v1"
+    ? `三维施工预演「${label}」 →`
+    : `上帝视角查看「${label}」 →`;
   godViewShowcasePill.hidden = false;
   clearTimeout(godViewShowcasePillTimer);
   godViewShowcasePillTimer = setTimeout(() => {
@@ -2601,6 +2604,7 @@ function installDungeonOcclusion() {
     renderer.render=function(scene,camera,...args){
       const render=()=>draw.call(this,scene,camera,...args);
       return scene===globalThis.world?.scene&&camera.userData?.offscreenTerrain===true
+        &&camera.userData?.preserveGodviewCutaway!==true
         ?observerTransparency.withOpaqueTerrain(render):render();
     };
   }
@@ -6066,6 +6070,12 @@ function enhanceRendererQuality() {
     });
     if (pendingBuildingCatalog.length) godViewController.setBuildings(pendingBuildingCatalog);
     if (pendingGodViewShowcase) godViewController.applyShowcase(pendingGodViewShowcase);
+    globalThis.__mcGodViewController = godViewController;
+    globalThis.__mcGodViewShowcase = (event) => {
+      pendingGodViewShowcase = event && typeof event === "object" ? event : null;
+      if (godViewController) godViewController.applyShowcase(pendingGodViewShowcase);
+      else showGodViewShowcasePill(pendingGodViewShowcase);
+    };
     godViewController.scheduleTick();
   }
   startPerformanceMonitor();
