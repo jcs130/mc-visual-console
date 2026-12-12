@@ -31,7 +31,11 @@ test('obstructions blend their original texture at 35% opacity through a nearest
   assert.ok(depth.renderOrder<colour.renderOrder);
   colour.onAfterRender();depth.onAfterRender();assert.equal(draws(),2,'native visible span callbacks are preserved');
   assert.ok(colour.material.fragmentShader.includes('FragColor.a *= lanternSurfaceOpacity'));
-  assert.ok(!colour.material.fragmentShader.includes('gl_FragCoord'),'true alpha, not screen-door dithering');
+  const shader = colour.material.fragmentShader;
+  // Godview-only foliage and isolation use dithering, the normal obstruction pass must not.
+  const cutaway = shader.slice(shader.indexOf('void lanternApplyCutaway()'), shader.indexOf('void lanternApplyGodviewFoliage('));
+  assert.match(cutaway, /lanternSurfaceOpacity = mix/);
+  assert.doesNotMatch(cutaway, /gl_FragCoord|lanternBayer/);
   layer.dispose();
 });
 
@@ -83,7 +87,7 @@ test('native instanced terrain shares its actual instance buffers across both ob
   source.instanceColor=new InstancedBufferAttribute(new Float32Array([1,0,0,0,1,0]),3);
   let disposed=0;source.geometry.addEventListener('dispose',()=>disposed++);
   const snapshot={states:[],groups:[],revision:1,bounds:{minX:0,minY:63,minZ:0,maxX:15,maxY:68,maxZ:15},viewCoverage:{receivedColumns:['0,0']}};
-  room.stage(snapshot);room.uniforms.u_lanternReveal.value=1;
+  room.uniforms.u_lanternReveal.value=1;room.stage(snapshot);
   const overlays=scene.children.filter(mesh=>mesh.userData.lanternTransparencyOverlay);
   assert.equal(overlays.length,2);
   for(const mesh of overlays){assert.equal(mesh.instanceMatrix,source.instanceMatrix);assert.equal(mesh.instanceColor,source.instanceColor);assert.equal(mesh.geometry,source.geometry);assert.equal(mesh.userData.nativeBlockPositions,undefined)}
@@ -92,4 +96,21 @@ test('native instanced terrain shares its actual instance buffers across both ob
   for(const mesh of overlays){assert.equal(mesh.count,1);assert.equal(mesh.instanceColor,source.instanceColor);assert.equal(mesh.visible,false)}
   source.removeFromParent();room.reset();assert.equal(scene.children.length,0);assert.equal(disposed,0);
   room.dispose();assert.equal(disposed,0);
+});
+
+test('staging outdoors defers discovery until the first revealed draw, and drops unloaded surfaces when hidden',()=>{
+  const {scene,layer,uniforms,source}=fixture();
+  uniforms.u_lanternReveal.value=0;
+  layer.update();layer.sync();
+  assert.equal(scene.children.length,1);
+  uniforms.u_lanternReveal.value=.3;
+  layer.sync();layer.sync();
+  assert.equal(scene.children.length,3);
+  assert.equal(layer.diagnostics.updates,1);
+  uniforms.u_lanternReveal.value=0;
+  source.removeFromParent();
+  layer.update();
+  assert.equal(layer.diagnostics.surfaces,0);
+  assert.equal(scene.children.length,0);
+  layer.dispose();
 });

@@ -95,3 +95,51 @@ test('seated YSM head follows native relative look without turning the hull or a
     assert.equal(Math.abs(head.rotation.y),0,'release the seat on dismount');
   }finally{f.players.clear();}
 });
+
+test('brief tracking loss detaches, holds armor only for the same returning UUID and rebinds without recreating', async () => {
+  const {players,rendered,entity,vanilla,tag} = await fixture();
+  const row = [...players.states.values()][0], uuid = row.playerUuid;
+  const actor = players.actors.get(uuid).actor;
+  const armor = new THREE.Group(); armor.name = 'geometry_armor_head'; rendered.add(armor);
+  players.leaveView({...row, epoch:2});
+  assert.equal(players.actors.size,1);
+  players.leaveView(row);
+  assert.equal(actor.root.parent,null);
+  assert.equal(players.actors.size,0);
+  players.syncNativeVisibility();
+  assert.equal(armor.visible,false);
+  assert.equal(tag.visible,true);
+  assert.equal(vanilla.visible,false);
+  players.waiting.get(uuid).until = 0;
+  players.syncNativeVisibility();
+  assert.equal(armor.visible,true,'bounded vanilla fallback');
+  players.state(row); players.tick(500); players.syncNativeVisibility();
+  assert.equal(players.actors.get(uuid).actor,actor);
+  assert.equal(armor.visible,false);
+  assert.equal(players.stats().resumes,1);
+  players.leaveView(row);
+  entity.uuid = 'someone-else';
+  players.syncNativeVisibility();
+  assert.equal(armor.visible,true);
+  assert.equal(vanilla.visible,true);
+  assert.equal(players.parked.size,0);
+  players.clear();
+  assert.equal(armor.visible,true);
+});
+
+test('native group swaps in one draw, reset, timeout and different epoch cannot resurrect a cached actor', async () => {
+  const {players,rendered} = await fixture();
+  const row = [...players.states.values()][0], uuid = row.playerUuid;
+  const actor = players.actors.get(uuid).actor;
+  const replacement = new THREE.Group();
+  players.rendered = () => replacement;
+  players.syncNativeVisibility();
+  assert.equal(actor.root.parent,replacement);
+  assert(!rendered.children.includes(actor.root));
+  players.leaveView(row);
+  players.state({...row,epoch:2});
+  players.syncNativeVisibility();
+  assert.equal(actor.root.parent,null);
+  assert.equal(players.parked.size,0);
+  players.clear();
+});

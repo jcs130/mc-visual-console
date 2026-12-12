@@ -22,8 +22,11 @@ export function originalLayerBlockModel(original, layerKey, texture, transform =
   for (const part of layer.parts) {
     const parent = part.parent ? matrices.get(part.parent) : transform;
     if (!parent) throw Error('ORIGINAL_BLOCK_ENTITY_PARENT_MISSING');
+    // Leave the piglin's tilted ears in local axes while matching UVs. The
+    // block model rotates the resulting faces about the original ear pivot.
+    const ear = layerKey === 'minecraft:piglin_head#main' && part.path.endsWith('_ear');
     const matrix = parent.clone().multiply(new THREE.Matrix4().compose(
-      new THREE.Vector3(...part.pivot), new THREE.Quaternion().setFromEuler(new THREE.Euler(...part.rotationZYX, 'ZYX')),
+      new THREE.Vector3(...part.pivot), ear ? new THREE.Quaternion() : new THREE.Quaternion().setFromEuler(new THREE.Euler(...part.rotationZYX, 'ZYX')),
       new THREE.Vector3(...part.scale)));
     matrices.set(part.path, matrix);
     if (!part.visible || part.skipDraw) continue;
@@ -51,6 +54,8 @@ export function originalLayerBlockModel(original, layerKey, texture, transform =
         })) matched ??= element;
       }
       if (!matched) throw Error('ORIGINAL_BLOCK_ENTITY_UV_UNREPRESENTABLE');
+      if (ear) matched.rotation = {axis:'z', origin:new THREE.Vector3().setFromMatrixPosition(matrix).toArray(),
+        angle: Math.round(THREE.MathUtils.radToDeg(part.rotationZYX[2]))};
       elements.push(matched);
     }
   }
@@ -117,15 +122,40 @@ export function addOriginalBlockEntityModels(source, original) {
     ['skeleton_skull','skeleton_skull','skeleton/skeleton'],
     ['wither_skeleton_skull','wither_skeleton_skull','skeleton/wither_skeleton'],
     ['zombie_head','zombie_head','zombie/zombie'],['creeper_head','creeper_head','creeper/creeper'],
+    // Chunk geometry is keyed by state, so profile-specific skins cannot
+    // be baked into it. Use the original default player texture.
+    ['player_head','player_head','player/wide/steve'],
+    ['piglin_head','piglin_head','piglin/piglin'],
+    ['dragon_head','dragon_skull','enderdragon/dragon'],
   ]) {
     if (!states[name]) continue;
-    const transform=new THREE.Matrix4().makeTranslation(8,0,8).multiply(new THREE.Matrix4().makeScale(-1,-1,1));
+    const scale = name === 'dragon_head' ? .75 : 1;
+    const transform=new THREE.Matrix4().makeTranslation(8,name === 'dragon_head' ? 6 : 0,8)
+      .multiply(new THREE.Matrix4().makeScale(-scale,-scale,scale));
     const model=originalLayerBlockModel(original,`minecraft:${layer}#main`,`block/entity/${texture}`,transform);
     const key=register(name,model);
     states[name]={variants:Object.fromEntries(Array.from({length:16},(_,rotation)=>[`rotation=${rotation}`,{model:key,...(rotation?{y:rotation*22.5}:{})}]))};
     const wallName=name.replace(/_(skull|head)$/,'_wall_$1');
-    const wall=register(wallName,{...model,elements:model.elements.map(e=>({...e,from:[e.from[0],e.from[1]+4,e.from[2]+4],to:[e.to[0],e.to[1]+4,e.to[2]+4]}))});
+    const offset=([x,y,z])=>[x,y+4,z+4];
+    const wall=register(wallName,{...model,elements:model.elements.map(e=>({...e,from:offset(e.from),to:offset(e.to),
+      ...(e.rotation?{rotation:{...e.rotation,origin:offset(e.rotation.origin)}}:{})}))});
     states[wallName]={variants:Object.fromEntries([['north',0],['east',90],['south',180],['west',270]].map(([facing,y])=>[`facing=${facing}`,{model:wall,...(y?{y}:{})}]))};
+  }
+  if (states.conduit) {
+    const transform=new THREE.Matrix4().makeTranslation(8,8,8).multiply(new THREE.Matrix4().makeScale(1,-1,-1));
+    const model=register('conduit',originalLayerBlockModel(original,'minecraft:conduit#shell','block/entity/conduit/base',transform));
+    states.conduit={variants:{'':{model}}};
+  }
+  // The portal renderer uses a horizontal surface, not a solid missing cube.
+  // Gateways use all six sides. The chunk mesher can sample the portal sprite.
+  for (const name of ['end_portal','end_gateway']) {
+    if (!states[name]) continue;
+    const flat=name==='end_portal';
+    const dirs=flat?['up','down']:['up','down','east','west','north','south'];
+    const faces=Object.fromEntries(dirs.map(dir=>[dir,{texture:'#portal',uv:[0,0,16,16]}]));
+    const model=register(name,{textures:{portal:'block/entity/end_portal'},
+      elements:[{from:[0,flat?12:0,0],to:[16,flat?12:16,16],faces}]});
+    states[name]={variants:{'':{model}}};
   }
   if (states.decorated_pot) {
     const base=originalLayerBlockModel(original,'minecraft:decorated_pot_base#main','block/entity/decorated_pot/decorated_pot_base');

@@ -60,7 +60,35 @@ test('other versions and unrelated original models stay unchanged',async()=>{
   assert.ok(v12111.blockstates.latest.skeleton_skull===source.blockstates.latest.skeleton_skull);
   assert.equal(next.models.latest['block/stone'],source.models.latest['block/stone']);
   assert.equal(source.models.latest['block/decorated_pot'].elements,undefined);
-  assert.equal(next.blockstates.latest.player_head,source.blockstates.latest.player_head);
+  assert.equal(next.blockstates.latest.structure_block,source.blockstates.latest.structure_block);
+});
+
+test('all 124 player, piglin, dragon, conduit and portal states resolve actual atlas faces',()=>{
+  let tested = 0;
+  const cases = {
+    player_head: 'player/wide/steve', piglin_head: 'piglin/piglin', dragon_head: 'enderdragon/dragon',
+    conduit:'conduit/base', end_portal:'end_portal', end_gateway:'end_portal',
+  };
+  for (const [base, sprite] of Object.entries(cases)) {
+    const names = base.endsWith('_head') ? [base,base.replace('_head','_wall_head')] : [base];
+    for (const name of names) {
+      const {minStateId,maxStateId}=data.blocksByName[name];
+      for(let id=minStateId;id<=maxStateId;id++){
+        const b=Block.fromStateId(id,0),issues=[];
+        const models=provider.getAllResolvedModels0_1({name,properties:b.getProperties()},false,issues);
+        assert.deepEqual([...issues],[],`${name}:${id}`);
+        const faces=models.flat(2).flatMap(m=>m.elements).flatMap(e=>Object.values(e.faces));
+        assert.ok(faces.length && faces.every(face=>face.texture.debugName==='block/entity/'+sprite),name);
+        if(base==='end_portal') assert.equal(faces.length,2);
+        tested++;
+      }
+    }
+  }
+  assert.equal(tested,124);
+  const ears = name => next.models.latest['block/viewer/original/'+name].elements.filter(e=>e.rotation);
+  assert.equal(ears('piglin_head').length,12);
+  assert.deepEqual(ears('piglin_wall_head').map(e=>e.rotation.origin),
+    ears('piglin_head').map(({rotation:{origin:[x,y,z]}})=>[x,y+4,z+4]));
 });
 
 test('all 1.21.11 shulker box colors and facings use the original shell atlas instead of missing material',async()=>{

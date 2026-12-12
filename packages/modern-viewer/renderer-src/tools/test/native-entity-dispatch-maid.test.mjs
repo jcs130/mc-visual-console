@@ -33,7 +33,8 @@ test('TLM tracked bridge identity, real nonempty layers and unsupported poses fa
   assert.throws(() => nativeMaidRenderState({ ...entity, maidRenderState: null }), /TRACKED_RENDER_STATE_UNAVAILABLE/)
   for (const patch of [{ source: 'proxy' }, { entityId: 99 }, { uuid: '12345678-1234-5678-1234-567812345678' }])
     assert.throws(() => nativeMaidRenderState({ ...entity, maidRenderState: { ...entity.maidRenderState, ...patch } }), /TRACKED_RENDER_STATE_UNAVAILABLE/)
-  for (const [patch, reason] of [[{ passenger: true }, /PASSENGER/], [{ swimAmount: .1 }, /SWIM/], [{ inSwimFluid: true }, /SWIM/],
+  assert.equal(nativeMaidRenderState({ ...entity, maidRenderState: { ...entity.maidRenderState, passenger: true } }).passenger, true)
+  for (const [patch, reason] of [[{ swimAmount: .1 }, /SWIM/], [{ inSwimFluid: true }, /SWIM/],
     [{ backItem: { itemId: 'minecraft:diamond_sword', count: 1 } }, /BACK_ITEM/], [{ bannerItem: {} }, /BANNER/], [{ backpackType: 'mod:pack' }, /MISMATCH/]])
     assert.throws(() => nativeMaidRenderState({ ...entity, maidRenderState: { ...entity.maidRenderState, ...patch } }), reason)
   const missing = { ...entity.maidRenderState }; delete missing.backItem

@@ -299,7 +299,7 @@ test('background capture advances the actor using the sample clock even when RAF
     const times=[], noop=()=>{};
     runInNewContext(frame+'}\ncortiAnimateNativeContent(100)',{
       cortiContentDisposed:false,document:{hidden},performance:{now:()=>210},
-      cortiYsmRenderGuard:{world:undefined},cortiYsmPlayers:{tick:t=>times.push(t)},
+      cortiYsmRenderGuard:{world:undefined},cortiYsmPlayers:{tick:t=>times.push(t)},cortiMaids:{tick:noop},
       cortiNativeParticles:{tick:noop},cortiMapPhotos:{tick:noop},cortiTextDisplays:{tick:noop},
       cortiUpdateHeldMap:noop,appearanceUiAt:100,
     });

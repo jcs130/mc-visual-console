@@ -159,7 +159,9 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
 
 /** Mounted only onto a currently tracked vanilla player entity with the same UUID. */
 export class PaperYsmPlayers {
-  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,presentation=()=>null,performance=()=>null,ownerUuid=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.performance=performance;this.ownerUuid=ownerUuid;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();}
+  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,presentation=()=>null,performance=()=>null,ownerUuid=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.performance=performance;this.ownerUuid=ownerUuid;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();
+    this.parked=new Map();this.waiting=new Map();this.resumes=0;
+  }
   asset(bundle,{maxBytes=8*1024*1024}={}){if(bundle?.schemaVersion!==1||!['ysm-bedrock-original','minecraft-skin-original'].includes(bundle.format)||!bundle.assetSha256)return;
     if(this.assets.has(bundle.assetSha256))return;
     const size=Object.values(bundle.files??{}).reduce((n,f)=>n+(f.base64?.length??0),0);if(size>Math.min(16*1024*1024,maxBytes))return;
@@ -168,7 +170,8 @@ export class PaperYsmPlayers {
     this.assets.set(bundle.assetSha256,bundle);this.assetSizes.set(bundle.assetSha256,size);this.assetBytes+=size;}
   state(row){if(row?.schemaVersion!==1||!['freesia_worker','ysm_native_backend'].includes(row.source)||row.source==='ysm_native_backend'&&!matchesPaperYsmProfile(row)||typeof row.playerUuid!=='string')return;
     const previous=this.states.get(row.playerUuid);
-    if(previous && (previous.epoch!==row.epoch||previous.entityId!==row.entityId))this.remove(row.playerUuid);
+    if(previous && previous.epoch!==row.epoch)this.remove(row.playerUuid);
+    else if(previous && previous.entityId!==row.entityId)this.leaveView(previous);
     else if(previous && !this.overrides.has(row.playerUuid) && (previous.assetSha256!==row.assetSha256||previous.texture!==row.texture||!row.available))this.unmount(row.playerUuid);
     if(this.states.size<40||this.states.has(row.playerUuid))this.states.set(row.playerUuid,row);}
   // A locally configured Web model needs a real tracked body, not a fabricated
@@ -298,23 +301,131 @@ export class PaperYsmPlayers {
     }
     return motion;
   }
-  restore(actor){actor.actor.dispose();for(const [child,visible]of actor.hidden)child.visible=visible;actor.rendered.traverse(part=>{const position=this.nametags.get(part);if(position){part.position.copy(position);this.nametags.delete(part);}});}
-  /** Native entity updates can reveal the original body again after our
-   * animation RAF. Reapply ownership immediately before the scene is drawn. */
+  restore(entry, keep = false) {
+    if (keep) entry.actor.root.removeFromParent();
+    else entry.actor.dispose();
+    for (const [child, visible] of entry.hidden) child.visible = visible;
+    entry.rendered.traverse(part => {
+      const position = this.nametags.get(part);
+      if (position) { part.position.copy(position); this.nametags.delete(part); }
+    });
+  }
+  releaseWaiting(uuid) {
+    const wait = this.waiting.get(uuid);
+    if (!wait) return;
+    for (const [child, visible] of wait.hidden) child.visible = visible;
+    this.waiting.delete(uuid);
+  }
+  // A returning projection can precede its appearance packet. Hold the
+  // native body very briefly; the model never binds without a fresh state.
+  waitForSkin(uuid, rendered, now) {
+    let wait = this.waiting.get(uuid);
+    if (wait?.rendered !== rendered) {
+      this.releaseWaiting(uuid);
+      wait = {rendered, until: now + 1200, hidden: new Map()};
+      this.waiting.set(uuid, wait);
+    }
+    if (now >= wait.until || this.failures.has(uuid)) {
+      for (const [child, visible] of wait.hidden) child.visible = visible;
+      wait.hidden.clear();
+    } else this.hideVanilla(rendered, null, wait.hidden);
+  }
+  dropParked(uuid) {
+    const entry = this.parked.get(uuid);
+    entry?.actor.dispose();
+    this.parked.delete(uuid);
+    this.releaseWaiting(uuid);
+  }
+  park(uuid) {
+    const entry = this.actors.get(uuid);
+    if (!entry) return;
+    this.dropParked(uuid);
+    this.restore(entry, true);
+    this.actors.delete(uuid);
+    if (this.parked.size >= 4) this.dropParked(this.parked.keys().next().value);
+    this.parked.set(uuid, {actor: entry.actor, row: entry.row, until: performance.now() + 16000});
+  }
+  leaveView(event) {
+    const uuid = event.playerUuid, current = this.states.get(uuid);
+    if (!current || current.epoch !== event.epoch || current.entityId !== event.entityId) return;
+    this.park(uuid);
+    this.remove(uuid, true);
+  }
+  bind(uuid, row, actor, rendered) {
+    this.releaseWaiting(uuid);
+    const hidden = new Map();
+    this.hideVanilla(rendered, actor.root, hidden);
+    rendered.add(actor.root);
+    this.actors.set(uuid, {actor, rendered, hidden, row});
+  }
+  rebind(uuid, row, rendered) {
+    const cached = this.parked.get(uuid);
+    if (!cached) return;
+    if (cached.until <= performance.now() || !row.available ||
+        ['epoch','assetSha256','texture','modelId','selectionSource'].some(k => cached.row[k] !== row[k])) {
+      this.dropParked(uuid);
+      return;
+    }
+    if (!row.renderAvailable) return;
+    this.parked.delete(uuid);
+    this.bind(uuid, row, cached.actor, rendered);
+    this.resumes++;
+  }
+  /** Revalidate binding after native updates but before every draw. */
   syncNativeVisibility() {
-    let resets=0;
-    for (const [uuid,current] of this.actors) {
-      const state=this.states.get(uuid),entity=this.entity(state?.entityId);
-      if (!state || entity?.uuid?.toLowerCase()!==uuid || this.rendered(state.entityId)!==current.rendered || current.actor.root.parent!==current.rendered) continue;
-      if(current.rendered.children.some(child=>child!==current.actor.root &&
-        (child.name==='mesh'?child.children.some(part=>part.name!=='nametag'&&part.visible):child.name.startsWith('geometry_armor_')&&child.visible)))resets++;
-      this.hideVanilla(current.rendered,current.actor.root,current.hidden);
+    const now = performance.now();
+    let resets = 0;
+    for (const [uuid, observed] of this.states) {
+      const state = this.effective(observed);
+      const owner = this.entity(state.entityId)?.uuid?.toLowerCase();
+      if (owner && owner !== uuid) { this.unmount(uuid); continue; }
+      const valid = state.available && owner === uuid;
+      const rendered = valid ? this.rendered(state.entityId) : null;
+      let current = this.actors.get(uuid);
+      if (current && (current.rendered !== rendered || current.actor.root.parent !== rendered)) {
+        this.park(uuid);
+        current = null;
+      }
+      if (!rendered) { this.releaseWaiting(uuid); continue; }
+      if (!current) {
+        this.rebind(uuid, state, rendered);
+        current = this.actors.get(uuid);
+        if (!current) { this.waitForSkin(uuid, rendered, now); continue; }
+      }
+      if (rendered.children.some(child => child !== current.actor.root &&
+        (child.name === 'mesh' ? child.children.some(part => part.name !== 'nametag' && part.visible)
+          : child.name.startsWith('geometry_armor_') && child.visible))) resets++;
+      this.hideVanilla(rendered, current.actor.root, current.hidden);
+    }
+    for (const [uuid, cached] of this.parked) {
+      if (cached.until <= now) { this.dropParked(uuid); continue; }
+      if (this.states.has(uuid)) continue;
+      const id = cached.row.entityId;
+      const owner = this.entity(id)?.uuid?.toLowerCase();
+      if (owner && owner !== uuid) { this.dropParked(uuid); continue; }
+      const rendered = owner === uuid && this.rendered(id);
+      if (rendered) this.waitForSkin(uuid, rendered, now);
+      else this.releaseWaiting(uuid);
     }
     return resets;
   }
-  unmount(uuid){const actor=this.actors.get(uuid);if(actor){this.restore(actor);this.actors.delete(uuid);}this.pending.delete(uuid);this.failures.delete(uuid);}
-  remove(uuid){this.unmount(uuid);this.states.delete(uuid);this.motions.delete(uuid);this.fallback.delete(uuid);this.overrides.delete(uuid);this.selectionNotices.delete(uuid);}
-  clear(){for(const uuid of [...this.states.keys()])this.remove(uuid);this.assets.clear();this.assetSizes.clear();this.assetBytes=0;this.sequence++;}
+  unmount(uuid, keep = false) {
+    this.releaseWaiting(uuid);
+    if (!keep) this.dropParked(uuid);
+    const actor = this.actors.get(uuid);
+    if (actor) { this.restore(actor); this.actors.delete(uuid); }
+    this.pending.delete(uuid); this.failures.delete(uuid);
+  }
+  remove(uuid, keep = false) {
+    this.unmount(uuid, keep);
+    this.states.delete(uuid); this.motions.delete(uuid); this.fallback.delete(uuid);
+    this.overrides.delete(uuid); this.selectionNotices.delete(uuid);
+  }
+  clear() {
+    for (const uuid of this.states.keys()) this.remove(uuid);
+    for (const uuid of this.parked.keys()) this.dropParked(uuid);
+    this.assets.clear(); this.assetSizes.clear(); this.assetBytes=0; this.sequence++;
+  }
   tick(now) {
     const performanceState=this.performance();
     const owner=performanceState?this.ownerUuid()?.toLowerCase():null;
@@ -322,8 +433,10 @@ export class PaperYsmPlayers {
       const row=this.effective(observed);
       const entity=this.entity(row.entityId),rendered=this.rendered(row.entityId),bound=entity?.uuid?.toLowerCase()===uuid && rendered;
       const mounted=this.actors.get(uuid);
-      if(mounted && (!bound || mounted.rendered!==rendered)){this.restore(mounted);this.actors.delete(uuid);}
+      if (entity?.uuid && entity.uuid.toLowerCase() !== uuid) { this.unmount(uuid); continue; }
+      if (mounted && (!bound || mounted.rendered !== rendered || mounted.actor.root.parent !== rendered)) this.park(uuid);
       if(!bound || !row.available)continue;
+      this.rebind(uuid, row, rendered);
       const current=this.actors.get(uuid);
       if(current){
         current.actor.setPresentation?.(this.presentation());
@@ -353,10 +466,9 @@ export class PaperYsmPlayers {
       const marker=++this.sequence;this.pending.set(uuid,marker);
       void this.createActor(bundle,row.texture,{itemModels:this.itemModels}).then(actor=>{
         const current=this.effective(this.states.get(uuid));
-        if(this.pending.get(uuid)!==marker || !current?.available || current.assetSha256!==row.assetSha256 || current.texture!==row.texture || current.epoch!==row.epoch || current.entityId!==row.entityId || this.rendered(row.entityId)!==rendered || this.entity(row.entityId)?.uuid?.toLowerCase()!==uuid){actor.dispose();return;}
+        if(this.pending.get(uuid)!==marker || !current?.available || current.assetSha256!==row.assetSha256 || current.texture!==row.texture || current.epoch!==row.epoch || current.entityId!==row.entityId || !current.renderAvailable || !this.rendered(row.entityId) || this.entity(row.entityId)?.uuid?.toLowerCase()!==uuid){actor.dispose();return;}
         actor.assetInfo={...actor.assetInfo,selectionSource:row.selectionSource??'server',serverModelId:observed.modelId};
-        const hidden=new Map();this.hideVanilla(rendered,actor.root,hidden);
-        rendered.add(actor.root);this.actors.set(uuid,{actor,rendered,hidden});
+        this.bind(uuid, current, actor, this.rendered(row.entityId));
       }).catch(error=>{if(this.pending.get(uuid)===marker)this.failures.set(uuid,error.message);}).finally(()=>{if(this.pending.get(uuid)===marker)this.pending.delete(uuid);});
     }
   }
@@ -373,7 +485,7 @@ export class PaperYsmPlayers {
       }else if(child.name.startsWith('geometry_armor_'))hide(child);
     }
   }
-  stats(){return {states:this.states.size,rendered:this.actors.size,pending:this.pending.size,failed:this.failures.size,unavailable:[...this.states.values()].map(r=>this.effective(r)).filter(r=>r.available&&!r.renderAvailable).length,errors:[...this.failures.values()],animationUnavailable:[...this.actors.values()].map(a=>a.actor.animationReason).filter(Boolean),heldUnavailable:[...this.actors.values()].flatMap(a=>Object.values(a.actor.heldState??{}).filter(hand=>hand.status==='unavailable')),actors:[...this.actors].map(([uuid,a])=>({uuid,animation:a.actor.animationState,held:a.actor.heldState})),assets:[...this.actors.values()].map(a=>a.actor.assetInfo)};}
+  stats(){return {resumes:this.resumes,parked:this.parked.size,states:this.states.size,rendered:this.actors.size,pending:this.pending.size,failed:this.failures.size,unavailable:[...this.states.values()].map(r=>this.effective(r)).filter(r=>r.available&&!r.renderAvailable).length,errors:[...this.failures.values()],animationUnavailable:[...this.actors.values()].map(a=>a.actor.animationReason).filter(Boolean),heldUnavailable:[...this.actors.values()].flatMap(a=>Object.values(a.actor.heldState??{}).filter(hand=>hand.status==='unavailable')),actors:[...this.actors].map(([uuid,a])=>({uuid,animation:a.actor.animationState,held:a.actor.heldState})),assets:[...this.actors.values()].map(a=>a.actor.assetInfo)};}
 }
 
 export function installPaperYsmRenderGuard(world, players) {

@@ -45,6 +45,47 @@ export function applySceneQuality(world, policy) {
     world.renderer.shadowMap.needsUpdate = true;
   }
 }
+const shadowBudgetScenes = new WeakSet();
+
+/**
+ * The pinned renderer clones the sun into two disposable first-person scenes
+ * after drawing the world. A shadow-casting clone would allocate another depth
+ * target per hand, per frame. Only the real world owns the sunlight shadow.
+ */
+export function installSunShadowBudget(world, clock = () => performance.now()) {
+  const scene = world?.scene, sun = world?.directionalLight;
+  if (!scene || !sun?.shadow || shadowBudgetScenes.has(scene)) return;
+  shadowBudgetScenes.add(scene);
+  const before = scene.onBeforeRender, after = scene.onAfterRender;
+  const shadow = sun.shadow;
+  sun.castShadow = false;
+  shadow.autoUpdate = false;
+  // Upstream places the sun only one unit from the local origin, clipping
+  // nearby casters on the sunward side. Keep the direction, centre the depth range.
+  sun.position.setLength((shadow.camera.near + shadow.camera.far) / 2);
+  let last = -Infinity, x, y, z;
+  scene.onBeforeRender = function (renderer, scene, camera, target) {
+    before?.call(this, renderer, scene, camera, target);
+    sun.castShadow = renderer.shadowMap?.enabled === true;
+    if (!sun.castShadow) return;
+    const now = clock();
+    const origin = world.sceneOrigin ?? world.cameraWorldPos;
+    const moved = x !== origin?.x || y !== origin?.y || z !== origin?.z;
+    // Rebasing shifts every caster; never reuse a map at the old coordinates.
+    // At rest keep animation shadows near 30 Hz, and let subviews reuse them.
+    if (!shadow.map || moved || shadow.needsUpdate || renderer.shadowMap.needsUpdate ||
+        now < last || (camera?.userData?.offscreenTerrain !== true && now - last >= 1000 / 30 - 1)) {
+      shadow.needsUpdate = true;
+      last = now;
+      x = origin?.x; y = origin?.y; z = origin?.z;
+    }
+  };
+  scene.onAfterRender = function (renderer, scene, camera) {
+    sun.castShadow = false;
+    after?.call(this, renderer, scene, camera);
+  };
+}
+
 /** One existing compositor pass; style stays independent of the frame budget. */
 export function sceneColourFilter(profile, policy, rain = 1) {
   if (!policy || policy.style === 'native') return 'none';

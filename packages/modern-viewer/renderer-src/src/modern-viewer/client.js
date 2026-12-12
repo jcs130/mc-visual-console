@@ -22,7 +22,7 @@ import { chunkDiagnosticsEnabled, viewerLoadStatus } from "./load-status.js";
 import { rendererNameTagEntity } from "./nametag-text.js";
 import { installObsLayout } from "./obs-layout.js";
 import { installViewerLayout } from "./viewer-layout.js";
-import { loadSceneSettings, resolveSceneQuality, applySceneQuality, applySceneWeather, sceneColourFilter } from './scene-quality.js';
+import { loadSceneSettings, resolveSceneQuality, applySceneQuality, applySceneWeather, sceneColourFilter, installSunShadowBudget } from './scene-quality.js';
 import { installSceneSettings } from './scene-settings.js';
 import { CameraDirector, loadCameraSettings, cameraCollisionDistance } from './camera-director.js';
 import { installCameraSettings } from './camera-settings.js';
@@ -825,7 +825,7 @@ const socket = io({
   reconnectionDelayMax: 3_000,
   transports: ["websocket", "polling"],
 });
-if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout);
+if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout, () => godViewController?.getState());
 const showAgentVlm = queryValue("agentVlm") === "1";
 const hideAgentVlm = queryValue("agentVlm") === "0";
 installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
@@ -6092,11 +6092,9 @@ function configureTrustedAvatarLighting() {
   // The host keeps a linear output path for its Minecraft atlas. Imported GLB
   // materials are adapted separately; a restrained fill/rim rig affects lit
   // entity materials while the MeshBasic block atlas remains unchanged.
-  renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = PCFShadowMap;
   const sun = world.directionalLight;
   if (sun?.shadow) {
-    sun.castShadow = true;
     sun.shadow.mapSize.set(1024, 1024);
     sun.shadow.camera.left = -12;
     sun.shadow.camera.right = 12;
@@ -6108,6 +6106,7 @@ function configureTrustedAvatarLighting() {
     sun.shadow.normalBias = 0.02;
     sun.shadow.radius = 1.5;
     sun.shadow.camera.updateProjectionMatrix?.();
+    installSunShadowBudget(world);
   }
 
   if (avatarPresentationLights) return true;
@@ -6187,6 +6186,8 @@ function refreshSceneQuality(quality) {
   }
   applySceneQuality(world, activeScenePolicy);
   if (avatarPresentationLights) {
+    // Zero-intensity lights still occupy Three.js lighting uniforms and shader loops.
+    avatarPresentationLights.fill.visible = avatarPresentationLights.rim.visible = activeScenePolicy.style !== 'native';
     avatarPresentationLights.fill.intensity = activeScenePolicy.style === 'native' ? 0 : .24;
     avatarPresentationLights.rim.intensity = activeScenePolicy.style === 'native' ? 0 : activeScenePolicy.style === 'cinematic' ? .32 : .18;
   }

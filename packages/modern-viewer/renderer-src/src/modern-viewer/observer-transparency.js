@@ -80,11 +80,13 @@ export function createObserverTransparency(world, uniforms) {
       mesh.visible = visible && uniforms.u_lanternReveal.value > 0;
     }
   }
-  let overlaysHidden = true;
+  let overlaysHidden = true, pendingScan = false;
   function hideAll() {
     if (overlaysHidden) return;
     overlaysHidden = true;
     for (const record of records.values()) {
+      // Drop stale instance attributes on the transition, not on every hidden frame.
+      if (record.source.isInstancedMesh) sync(record);
       record.depth.visible = false;
       record.colour.visible = false;
     }
@@ -130,8 +132,21 @@ export function createObserverTransparency(world, uniforms) {
       // Eliminates ~200ms Three.js initMaterial/getProgramInfoLog shader-compile stalls during normal outdoor play.
       if (!(uniforms.u_lanternReveal.value > 0.001)) {
         hideAll();
+        // A hidden overlay still owns its pass materials and references the
+        // source GPU buffers. Prune unloaded surfaces without walking the scene.
+        for (const [source, record] of records) {
+          let parent = source.parent;
+          while (parent && parent !== world.scene) parent = parent.parent;
+          if (!parent || record.material !== source.material) {
+            release(record);
+            records.delete(source);
+          }
+        }
+        diagnostics.surfaces = records.size;
+        pendingScan = true;
         return;
       }
+      pendingScan = false;
       overlaysHidden = false;
       const active = new Set();
       function checkMesh(node) {
@@ -162,6 +177,9 @@ export function createObserverTransparency(world, uniforms) {
       diagnostics.updates = ++updates;
     },
     sync() {
+      // A snapshot can be staged outdoors, then first revealed without a
+      // new snapshot. Discover its meshes exactly once on that first frame.
+      if (pendingScan && uniforms.u_lanternReveal.value > 0.001) return this.update();
       if (records.size === 0) return;
       if (!(uniforms.u_lanternReveal.value > 0.001)) {
         hideAll();
@@ -170,6 +188,6 @@ export function createObserverTransparency(world, uniforms) {
       overlaysHidden = false;
       for (const record of records.values()) sync(record);
     },
-    dispose() { for (const record of records.values()) release(record); records.clear(); diagnostics.surfaces = 0; overlaysHidden = true; },
+    dispose() { for (const record of records.values()) release(record); records.clear(); diagnostics.surfaces = 0; overlaysHidden = true; pendingScan = false; },
   };
 }

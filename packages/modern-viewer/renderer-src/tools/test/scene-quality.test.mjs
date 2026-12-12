@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { build } from 'esbuild';
+import { DirectionalLight, Scene } from 'three';
 import { createRequire } from 'node:module';
 import { Document, Element } from './fixtures/native-console-dom.mjs';
-import { normalizeSceneSettings, loadSceneSettings, resolveSceneQuality, applySceneQuality, applySceneWeather, sceneColourFilter, SCENE_SETTINGS_KEY } from '../../src/modern-viewer/scene-quality.js';
+import { normalizeSceneSettings, loadSceneSettings, resolveSceneQuality, applySceneQuality, applySceneWeather, sceneColourFilter, installSunShadowBudget, SCENE_SETTINGS_KEY } from '../../src/modern-viewer/scene-quality.js';
 import { installSceneSettings } from '../../src/modern-viewer/scene-settings.js';
 
 const settings = (extra = {}) => ({ ...normalizeSceneSettings(null), ...extra });
@@ -85,4 +86,49 @@ test('settings persist without a game action and remove all UI listeners on disp
   ui.status('省电');assert.equal(document.querySelector('output').textContent,'省电');
   ui.dispose();assert.equal(document.querySelector('.viewer-scene-settings'),null);
   for(const hidden of [true]) {installSceneSettings({document,window,settings:settings(),hidden}).dispose();assert.equal(document.body.children.length,0);}
+});
+
+test('world-only sun excludes hand clones and budgets a stationary view without changing light direction', () => {
+  let now = 0, calls = 0, passes = 0;
+  const scene = new Scene(), sun = new DirectionalLight(), origin = { x: 1, y: 2, z: 3 };
+  const world = { scene, directionalLight: sun, sceneOrigin: origin, renderer: { shadowMap: { enabled: true } } };
+  scene.add(sun);
+  sun.position.set(1, 1, .5).normalize();
+  const direction = sun.position.clone();
+  Object.assign(sun.shadow.camera, { near: .1, far: 48 });
+  scene.onBeforeRender = function () { assert.equal(this, scene); ++calls; };
+  scene.onAfterRender = function () { assert.equal(this, scene); ++calls; };
+  installSunShadowBudget(world, () => now);
+  installSunShadowBudget(world, () => now);
+  assert.ok(sun.position.clone().normalize().distanceTo(direction) < 1e-12);
+  assert.ok(Math.abs(sun.position.length() - 24.05) < 1e-10);
+  function draw(offscreenTerrain = false) {
+    const camera = { userData: { offscreenTerrain } };
+    scene.onBeforeRender(world.renderer, scene, camera, null);
+    assert.equal(sun.castShadow, world.renderer.shadowMap.enabled);
+    // Mirror Three's WebGLShadowMap dirty flags, then the renderer's hand clones.
+    if (sun.castShadow && (sun.shadow.autoUpdate || sun.shadow.needsUpdate)) {
+      passes++;
+      sun.shadow.map ??= {};
+      sun.shadow.needsUpdate = false;
+      world.renderer.shadowMap.needsUpdate = false;
+    }
+    scene.onAfterRender(world.renderer, scene, camera);
+    assert.equal(sun.clone().castShadow, false);
+  }
+  for (let i = 0; i < 60; i++) { now = i * 1000 / 60; draw(); }
+  assert.equal(passes, 30);
+  assert.equal(calls, 120);
+  now += 100; draw(true);
+  assert.equal(passes, 30, 'subview reuses the last world map');
+  draw();
+  origin.x += .02; draw();
+  assert.equal(passes, 32, 'camera origin rebase refreshes immediately');
+  sun.shadow.needsUpdate = true; draw();
+  assert.equal(passes, 33);
+  applySceneQuality(world, { shadows: false });
+  now += 100; draw();
+  assert.equal(passes, 33);
+  applySceneQuality(world, { shadows: true }); draw();
+  assert.equal(passes, 34, 're-enabling the quality option refreshes the map');
 });

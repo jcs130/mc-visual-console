@@ -82,7 +82,17 @@ socket.on('appearanceMotion',event=>cortiYsmPlayers.motion(event));
 socket.on('avatarState',event=>{cortiOwnAppearanceEntity=event?.entity??null;if(cortiLocalAppearance&&cortiOwnAppearanceEntity)cortiLocalAppearance.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);cortiYsmPlayers.bodyMotion(event);});
 socket.on('entityAnimation',event=>cortiYsmPlayers.action(event));
 socket.on('appearanceReset',()=>{cortiOwnAppearanceEntity=null;cortiAppearances.clear();cortiYsmPlayers.clear();cortiLocalAppearance?.clear();});
-socket.on('appearanceRemove',event=>{cortiAppearances.delete(event?.playerUuid);cortiYsmPlayers.remove(event?.playerUuid);});
+socket.on('appearanceRemove',event=>{
+  const uuid=event?.playerUuid;
+  if(event?.transient){
+    const previous=cortiAppearances.get(uuid);
+    if(!previous||previous.epoch!==event.epoch||previous.entityId!==event.entityId)return;
+    cortiYsmPlayers.leaveView(event);
+  }else if(cortiAppearances.has(uuid)||!cortiYsmPlayers.parked.has(uuid)){
+    cortiYsmPlayers.remove(uuid);
+  }
+  cortiAppearances.delete(uuid);
+});
 socket.on('maidAppearanceReset',()=>{cortiMaids.clear();});
 socket.on('maidAppearanceRemove',event=>{cortiMaids.remove(event?.uuid);});
 socket.on('maidAppearanceState',event=>{cortiMaids.state(event);});

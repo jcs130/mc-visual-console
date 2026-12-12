@@ -11,6 +11,7 @@ import {withOriginalBlockEntityModels} from './viewer-original-block-entities.mj
 import {withIntentionalEmptyModels} from './viewer-empty-models.mjs';
 import {originalArmorTextures} from './viewer-armor-textures.mjs';
 import {patchOriginalWorldBanners,verifyOriginalWorldBannerTextures} from './minecraft-viewer-banner-patch.mjs';
+import {patchRendererEntityModels} from './minecraft-viewer-entity-models.mjs';
 import {patchRendererSheep,verifySheepTextures} from './minecraft-viewer-sheep-patch.mjs';
 /** Build the portable modern viewer source against Minecraft 1.20.6 data. */
 import { createRequire } from 'node:module'
@@ -320,6 +321,7 @@ const buildResult = await build({
       })
       context.onLoad({ filter: /[\\/]minecraft-renderer[\\/]dist[\\/]minecraft-renderer\.js$/ }, async ({ path: file }) => {
         let original = patchRendererSheep(patchViewerQueueGate(await readFile(file, 'utf8')), version)
+        original = patchRendererEntityModels(original, version)
         // These are the legacy geometry's default texture keys. Leave explicit server overrides intact.
         if (version === '1.21.11') {
           for (const animal of ['pig', 'cow']) {

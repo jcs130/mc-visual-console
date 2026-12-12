@@ -36,6 +36,9 @@ test('native zero-face wall states and early pitcher upper halves do not turn in
   assert.ok(fixed.models.length);assert.equal(faces(fixed).length,0);tested++;
  }
  assert.ok(tested>=50,'cover every native wall type, not one hardcoded block');
+ const marker=resolve(provider,'structure_void',{});
+ assert.deepEqual([...marker.issues],[]);
+ assert.ok(marker.models.length);assert.equal(faces(marker).length,0);
  const stone=resolve(provider,'stone',{});assert.equal(faces(stone).length,faces(resolve(old,'stone',{})).length);
  assert.ok(faces(resolve(provider,'unknown',{})).every(f=>f.texture.debugName==='block/missing_texture'));
  assert.equal(withIntentionalEmptyModels(source,'1.20.6',{originalBanners:true}),source);

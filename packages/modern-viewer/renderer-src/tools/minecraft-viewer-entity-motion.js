@@ -243,21 +243,20 @@ function cortiRangedVisual(model, motion, weapon, side) {
   const group = new three.Group();
   group.name = 'corti-mob-ranged-weapon';
   const material = new three.MeshBasicMaterial({ map: cortiBowTexture(weapon), transparent: true,
-    alphaTest: .08, side: three.FrontSide, depthWrite: true });
-  const item = new three.Mesh(new three.PlaneGeometry(weapon === 'bow' ? .52 : .62,
-    weapon === 'bow' ? .68 : .40), material);
-  // A DoubleSide plane mirrors the item on its back. Two outward-facing
-  // planes keep both the bow and crossbow texture readable from either camera.
-  const reverse = new three.Mesh(item.geometry, material);
-  item.position.z = .002;
-  reverse.position.z = -.002;
-  reverse.rotation.y = Math.PI;
+    alphaTest: .08, side: three.DoubleSide, depthWrite: true });
+  // The artwork points along the upper-left diagonal, not the face normal.
+  // Keep a single physical plane: flipping a second quad reverses the grip
+  // when the observer crosses the plane. Model forward is -Z, up is +Y.
+  const size = weapon === 'bow' ? .68 : .65;
+  const item = new three.Mesh(new three.PlaneGeometry(size, size), material);
+  item.rotation.set(0, -Math.PI / 2, Math.PI / 4);
+  if (weapon === 'crossbow') item.rotateOnWorldAxis(new three.Vector3(0, 0, 1), Math.PI / 2);
+  item.position.z = weapon === 'bow' ? .15 : -.10;
   group.add(item);
-  group.add(reverse);
   const arrow = cortiProjectileModel('arrow');
   if (arrow) {
     arrow.rotation.x = -Math.PI / 2;
-    arrow.position.set(0, -.04, -.18);
+    arrow.position.set(0, 0, -.12);
     group.add(arrow);
   }
   const arm = motion.parts.get(side + 'arm')?.[0]?.object;
@@ -265,16 +264,29 @@ function cortiRangedVisual(model, motion, weapon, side) {
   const units = cortiItemUnits(parent);
   parent.add(group);
   group.scale.setScalar(units);
-  group.position.set((arm ? -.02 : -.40) * units, (arm ? -.59 : 1.20) * units,
-    (arm ? -.10 : -.34) * units);
-  group.rotation.set(.07, Math.PI, -.20);
-  motion.ranged = { weapon, side, group, item, reverse, material, arrow, textureName: weapon,
+  motion.ranged = { weapon, side, group, item, inverseArm: new three.Quaternion(), material, arrow, textureName: weapon,
     armAttached: Boolean(arm), units };
   return motion.ranged;
 }
 
-function cortiMeleeVisual(model, motion, weapon, gripScale = 1) {
-  if (motion.held?.weapon === weapon && motion.held.gripScale === gripScale) {
+function cortiPoseRangedVisual(ranged, motion, charge, gripScale = 1) {
+  const { group, armAttached, side } = ranged;
+  const sign = side === 'right' ? 1 : -1;
+  const u = ranged.units * gripScale;
+  cortiPoseMobPart(motion.parts, side + 'arm', .38 + 1.07 * charge, -.10 * sign, (.05 + .24 * charge) * sign);
+  cortiPoseMobPart(motion.parts, side === 'right' ? 'leftarm' : 'rightarm',
+    .17 + 1.02 * charge, .14 * sign, -(.06 + .67 * charge) * sign);
+  group.scale.setScalar(u);
+  group.position.set((armAttached ? 0 : -.34 * sign) * u,
+    (armAttached ? -.59 : 1.2 + .17 * charge) * u, (armAttached ? -.06 : -.34 - .23 * charge) * u);
+  // Preserve wrist translation and model yaw, without pitching the artwork
+  // and the arrow a second time as the arm rises.
+  group.rotation.set(-.45 * (1 - charge), -.06 * sign, .1 * sign);
+  if (armAttached) group.quaternion.premultiply(ranged.inverseArm.copy(group.parent.quaternion).invert());
+}
+
+function cortiMeleeVisual(model, motion, weapon, gripScale = 1, side = 'right') {
+  if (motion.held?.weapon === weapon && motion.held.gripScale === gripScale && motion.held.side === side) {
     motion.held.group.visible = true;
     return;
   }
@@ -285,7 +297,7 @@ function cortiMeleeVisual(model, motion, weapon, gripScale = 1) {
       child.material?.dispose?.();
     });
   }
-  const arm = motion.parts.get('rightarm')?.[0]?.object ?? motion.parts.get('leftarm')?.[0]?.object;
+  const arm = motion.parts.get(side + 'arm')?.[0]?.object;
   const parent = arm ?? model;
   const units = cortiItemUnits(parent);
   const three = globalThis.THREE;
@@ -293,16 +305,18 @@ function cortiMeleeVisual(model, motion, weapon, gripScale = 1) {
   group.name = 'corti-mob-held-weapon';
   const material = new three.MeshBasicMaterial({ map: cortiBowTexture(weapon),
     transparent: true, alphaTest: .08, side: three.DoubleSide, depthWrite: true });
-  const item = new three.Mesh(new three.PlaneGeometry(.52, .72), material);
+  const item = new three.Mesh(new three.PlaneGeometry(.68, .68), material);
   if (!item) return;
   if (weapon === 'trident') item.name = 'corti-held-trident';
   group.add(item);
   group.scale.setScalar(units * gripScale);
-  group.position.set((arm ? 0 : -.40) * gripScale * units,
+  group.position.set((arm ? 0 : side === 'right' ? -.40 : .40) * gripScale * units,
     (arm ? -.62 : 1.20) * gripScale * units, (arm ? -.11 : -.34) * gripScale * units);
-  group.rotation.set(-.08, weapon === 'trident' ? -.35 : Math.PI, -.34);
+  group.rotation.set(0, Math.PI / 2, side === 'right' ? -.08 : .08);
+  item.rotation.z = -Math.PI / 4 + .30;
+  item.position.set(.20, .062, 0);
   parent.add(group);
-  motion.held = { weapon, gripScale, group, item, material };
+  motion.held = { weapon, side, gripScale, group, item, material };
 }
 
 function cortiMobProjectileLaunch(projectile, now) {
@@ -562,15 +576,8 @@ function cortiAnimateWorldEntities(now) {
         }
         ranged.group.visible = Boolean(ranged.material.map?.image);
         if (nativeMain) nativeMain.visible = !ranged.group.visible;
-        ranged.group.position.set((ranged.armAttached ? -.02 + .05 * charge : -.40 + .17 * charge) * ranged.units,
-          (ranged.armAttached ? -.59 + .07 * charge : 1.20 + .20 * charge) * ranged.units,
-          (ranged.armAttached ? -.10 - .11 * charge : -.34 - .23 * charge) * ranged.units);
-        ranged.group.rotation.set(.07, Math.PI, -.20 - .20 * charge);
+        cortiPoseRangedVisual(ranged, motion, charge, gripScale);
         if (ranged.arrow) ranged.arrow.visible = ranged.arrow.userData.arrowTexture?.ready && aiming && charge > .20 && releaseAge >= 320;
-        cortiPoseMobPart(motion.parts, side + 'arm', .38 + .75 * charge,
-          -.12 - .24 * charge, -.12);
-        cortiPoseMobPart(motion.parts, offSide + 'arm', .18 + 1.00 * charge,
-          .10 + .28 * charge, .13);
       } else if (motion.ranged) {
         motion.ranged.group.visible = false;
       }
@@ -579,7 +586,7 @@ function cortiAnimateWorldEntities(now) {
       if (nativeOff && !['bow', 'crossbow'].includes(weapon)) nativeOff.visible = true;
       if (weapon && !['bow', 'crossbow'].includes(weapon) &&
           (!nativeMain || name === 'vindicator')) {
-        cortiMeleeVisual(model, motion, weapon, gripScale);
+        cortiMeleeVisual(model, motion, weapon, gripScale, side);
       } else if (motion.held) {
         motion.held.group.visible = false;
       }

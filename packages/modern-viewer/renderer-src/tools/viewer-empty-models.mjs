@@ -14,6 +14,8 @@ export function withIntentionalEmptyModels(source, version, {originalBanners=fal
     if(originalEmptyBlocks&&models[name]&&!models[name].parent&&!models[name].elements?.length)
       models[name]={...models[name],elements:models[empty].elements};
   for(const [name,state]of Object.entries(states)){
+    // Structure void is an editor marker, invisible during ordinary play.
+    if(originalEmptyBlocks&&name==='structure_void') states[name]={variants:{'':{model:empty}}};
     if(originalEmptyBlocks&&name.endsWith('_wall')&&Array.isArray(state.multipart)&&
       state.multipart.some(p=>p.when?.up==='true')&&['north','east','south','west'].every(dir=>state.multipart.some(p=>p.when?.[dir]==='low'))){
       states[name]={...state,multipart:[...state.multipart,{when:{up:'false',north:'none',east:'none',south:'none',west:'none'},apply:{model:empty}}]};

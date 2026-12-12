@@ -8,6 +8,16 @@ const SHA = /^[a-f0-9]{64}$/;
 const TLM_JAR_SHA256 = 'f6db04195820c8508704277ea76d63723804ff236a7b780369ba59ebe5cd9c27';
 const decodeBase64 = value => Uint8Array.from(atob(value), c => c.charCodeAt(0));
 const radToDeg = value => Number.isFinite(value) ? value * 180 / Math.PI : 0;
+const MAID_CACHE_MS = 6000;
+const MAID_CACHE_LIMIT = 8;
+const sameAppearance = (a, b) => a.uuid === b.uuid && a.epoch === b.epoch &&
+  a.maidId === b.maidId && a.modelId === b.modelId && a.asset?.available === b.asset?.available &&
+  a.asset?.format === b.asset?.format && a.asset?.modelId === b.asset?.modelId &&
+  a.asset?.bundleSha256 === b.asset?.bundleSha256 && a.asset?.texture === b.asset?.texture;
+const nativeMaid = entity => entity && entity.isValid !== false && entity.name !== 'player' &&
+  entity.type !== 'player' && (entity.name === 'allay' || entity.name === 'minecraft:allay' ||
+    entity.name === 'touhou_little_maid:maid' || entity.companionKind === 'maid');
+const armorLayer = node => /^(?:geometry_)?armor_/.test(node.name);
 
 async function sha256Hex(bytes) {
   if (globalThis.crypto?.subtle) {
@@ -47,15 +57,18 @@ function maidEquipmentFlags(equipment) {
  * while suppressing the floating full-size vanilla humanoid armor glitch on all Allays.
  */
 export class ModernViewerMaids {
-  constructor({ entity, rendered, entityIds, fetcher = fetch, presentation = () => null } = {}) {
+  constructor({ entity, rendered, entityIds, fetcher = fetch, presentation = () => null, clock = () => performance.now() } = {}) {
     this.entity = entity;
     this.rendered = rendered;
     this.entityIds = entityIds ?? (() => []);
     this.fetcher = fetcher === globalThis.fetch ? (...args) => globalThis.fetch(...args) : fetcher;
     this.presentation = presentation;
+    this.clock = clock;
     this.states = new Map();
     this.bundles = new Map();
     this.actors = new Map();
+    this.detached = new Map();
+    this.armor = new Map();
     this.pending = new Map();
     this.failures = new Map();
     this.motion = new Map();
@@ -66,27 +79,33 @@ export class ModernViewerMaids {
   state(row) {
     if (!row || row.schemaVersion !== 1 || typeof row.uuid !== 'string') return;
     const uuid = row.uuid.toLowerCase();
-    const previous = this.states.get(uuid);
-    if (previous && (previous.epoch !== row.epoch || previous.entityId !== row.entityId
-        || previous.asset?.bundleSha256 !== row.asset?.bundleSha256
-        || previous.asset?.texture !== row.asset?.texture)) {
-      this.unmount(uuid);
-    }
+    row = { ...row, uuid };
+    const previous = this.states.get(uuid) ?? this.detached.get(uuid)?.row;
+    if (previous && !sameAppearance(previous, row)) this.unmount(uuid);
+    else if (previous && previous.entityId !== row.entityId) this.park(uuid);
     if (this.states.size < 32 || this.states.has(uuid)) {
-      this.states.set(uuid, { ...row, uuid });
+      this.states.set(uuid, row);
     }
   }
 
   remove(uuid) {
     if (typeof uuid !== 'string') return;
     const key = uuid.toLowerCase();
-    this.unmount(key);
+    // Range exits and actual despawns use the same remove event. Keep only
+    // detached geometry; a fresh state AND a live entity are needed to remount.
+    this.park(key);
+    this.pending.delete(key);
+    this.failures.delete(key);
     this.states.delete(key);
     this.motion.delete(key);
   }
 
   clear() {
-    for (const uuid of [...this.states.keys()]) this.remove(uuid);
+    for (const uuid of this.states.keys()) this.unmount(uuid);
+    this.states.clear();
+    for (const uuid of this.detached.keys()) this.unmount(uuid);
+    for (const [part, original] of this.armor) part.visible = original.visible;
+    this.armor.clear();
     this.sequence++;
   }
 
@@ -94,14 +113,18 @@ export class ModernViewerMaids {
     const mounted = this.actors.get(uuid);
     if (mounted) {
       this.restore(mounted);
+      mounted.actor.dispose();
       this.actors.delete(uuid);
     }
+    this.detached.get(uuid)?.actor.dispose();
+    this.detached.delete(uuid);
+    this.motion.delete(uuid);
     this.pending.delete(uuid);
     this.failures.delete(uuid);
   }
 
   restore(mounted) {
-    mounted.actor.dispose();
+    mounted.actor.root.removeFromParent();
     for (const [child, visible] of mounted.hidden) child.visible = visible;
     mounted.rendered.traverse(part => {
       const saved = this.nametags.get(part);
@@ -110,6 +133,30 @@ export class ModernViewerMaids {
         this.nametags.delete(part);
       }
     });
+  }
+
+  park(uuid) {
+    const mounted = this.actors.get(uuid);
+    if (!mounted) return;
+    this.restore(mounted);
+    this.actors.delete(uuid);
+    this.motion.delete(uuid);
+    this.cacheDetached(uuid, mounted.actor);
+  }
+
+  cacheDetached(uuid, actor) {
+    this.detached.set(uuid, { actor, row: this.states.get(uuid), until: this.clock() + MAID_CACHE_MS });
+    if (this.detached.size > MAID_CACHE_LIMIT) this.unmount(this.detached.keys().next().value);
+  }
+
+  attach(uuid, actor, rendered) {
+    actor.root.removeFromParent();
+    const hidden = new Map();
+    this.hideVanilla(rendered, actor.root, hidden);
+    rendered.add(actor.root);
+    const record = { actor, rendered, hidden, anchorAt: null, anchor: null };
+    this.actors.set(uuid, record);
+    return record;
   }
 
   async fetchTlmBundle(asset) {
@@ -341,12 +388,13 @@ export class ModernViewerMaids {
 
   hideVanilla(rendered, actorRoot, hidden, anchor) {
     const hide = child => {
+      if (this.armor.has(child)) return;
       if (!hidden.has(child)) hidden.set(child, child.visible);
       child.visible = false;
     };
     for (const child of rendered.children) {
       if (child === actorRoot) continue;
-      if (child.name === 'mesh') {
+      if (child.name === 'mesh' && !child.isMesh) {
         for (const part of child.children) {
           if (part.name !== 'nametag') hide(part);
           else if (anchor) {
@@ -370,37 +418,74 @@ export class ModernViewerMaids {
     }
   }
 
-  /**
-   * Re-applies vanilla body/armor suppression right before WebGL draw AND strips
-   * mis-scaled humanoid armor meshes off any vanilla Allay entity (which otherwise
-   * swallows the tiny 0.35x0.6 Allay inside floating white iron armor).
-   */
-  syncNativeVisibility() {
+  // The renderer adds/reparents individual layers asynchronously, sometimes
+  // under a mesh group. Never descend into the original TLM/YSM geometry.
+  suppressArmor() {
     let resets = 0;
-    for (const [uuid, current] of this.actors) {
-      const state = this.states.get(uuid);
-      const entity = state ? this.entity(state.entityId) : null;
-      if (!state || entity?.uuid?.toLowerCase() !== uuid || this.rendered(state.entityId) !== current.rendered || current.actor.root.parent !== current.rendered) continue;
-      if (current.rendered.children.some(child => child !== current.actor.root && child.name.startsWith('geometry_armor_') && child.visible)) resets++;
-      this.hideVanilla(current.rendered, current.actor.root, current.hidden);
-    }
-    // Always suppress full humanoid armor layers on Allay entities (server vanilla_compat_projection).
+    for (const entry of this.armor.values()) entry.live = false;
+    const visit = (node, root) => {
+      for (const child of node.children) {
+        if (child === root || child.name === 'nametag' || child.name === 'paper-ysm-player') continue;
+        if (armorLayer(child)) {
+          const entry = this.armor.get(child);
+          if (entry) entry.live = true;
+          else this.armor.set(child, { visible: child.visible, live: true });
+          if (child.visible) resets++;
+          child.visible = false;
+        }
+        if (child.children.length) visit(child, root);
+      }
+    };
     for (const id of this.entityIds()) {
       const ent = this.entity(id);
-      if (!ent || (ent.name !== 'allay' && ent.companionKind !== 'maid')) continue;
+      if (!nativeMaid(ent)) continue;
       const obj = this.rendered(id);
-      if (!obj?.children) continue;
-      for (const child of obj.children) {
-        if (child.name?.startsWith('geometry_armor_') && child.visible) {
-          child.visible = false;
-          resets++;
-        }
+      if (obj?.children) visit(obj, this.actors.get(ent.uuid?.toLowerCase())?.actor.root);
+    }
+    for (const [part, entry] of this.armor) {
+      if (!entry.live) {
+        part.visible = entry.visible;
+        this.armor.delete(part);
       }
     }
     return resets;
   }
 
+  // Entity updates can replace the entire render group between animation RAF
+  // and draw. Never display a stale actor, even for that one frame.
+  syncNativeVisibility() {
+    let resets = this.suppressArmor();
+    for (const [uuid, current] of this.actors) {
+      const row = this.states.get(uuid);
+      const entity = this.resolveEntityForState(row);
+      const rendered = this.liveGroup(row, entity);
+      if (!rendered) {
+        this.park(uuid);
+      } else if (current.rendered !== rendered || current.actor.root.parent !== rendered) {
+        this.restore(current);
+        this.attach(uuid, current.actor, rendered);
+        resets++;
+      } else {
+        this.hideVanilla(rendered, current.actor.root, current.hidden);
+      }
+    }
+    return resets;
+  }
+
+  liveGroup(row, entity) {
+    if (!entity || entity.isValid === false || !row?.asset?.available) return null;
+    const rendered = this.rendered(entity.id ?? row.entityId);
+    if (!rendered) return null;
+    if (nativeMaid(entity)) return rendered;
+    // Only the explicit maid projection protocol may replace a skinless
+    // companion player. Ordinary players and delivered YSM skins take priority.
+    if ((entity.type === 'player' || entity.name === 'player') && row.maidId && row.asset.format === 'tlm-bedrock-original' &&
+        !entity.skinUrl && !rendered.getObjectByName('paper-ysm-player')) return rendered;
+    return null;
+  }
+
   resolveEntityForState(row) {
+    if (!row) return null;
     if (Number.isSafeInteger(row.entityId)) {
       const direct = this.entity(row.entityId);
       if (direct?.uuid?.toLowerCase() === row.uuid) return direct;
@@ -412,19 +497,29 @@ export class ModernViewerMaids {
     return null;
   }
 
-  tick(now = performance.now()) {
+  tick(now = this.clock()) {
+    const clock = this.clock();
+    for (const [uuid, cached] of this.detached) {
+      if (clock >= cached.until) this.unmount(uuid);
+    }
+    this.suppressArmor();
     for (const [uuid, row] of this.states) {
       const entity = this.resolveEntityForState(row);
-      const entityId = entity?.id ?? row.entityId;
-      const rendered = entityId != null ? this.rendered(entityId) : null;
-      const bound = !!(entity && entity.uuid?.toLowerCase() === uuid && rendered);
-      const mounted = this.actors.get(uuid);
-      if (mounted && (!bound || mounted.rendered !== rendered)) {
-        this.restore(mounted);
-        this.actors.delete(uuid);
+      const rendered = this.liveGroup(row, entity);
+      if (!rendered) {
+        this.park(uuid);
+        continue;
       }
-      if (!bound || !row.asset?.available) continue;
-      const current = this.actors.get(uuid);
+      let current = this.actors.get(uuid);
+      if (current && (current.rendered !== rendered || current.actor.root.parent !== rendered)) {
+        this.restore(current);
+        current = this.attach(uuid, current.actor, rendered);
+      }
+      const cached = this.detached.get(uuid);
+      if (cached) {
+        this.detached.delete(uuid);
+        current = this.attach(uuid, cached.actor, rendered);
+      }
       if (current) {
         current.actor.setPresentation?.(this.presentation());
         const motionState = this.sampleMotion(uuid, entity, now);
@@ -447,17 +542,20 @@ export class ModernViewerMaids {
       void factory.then(actor => {
         const latest = this.states.get(uuid);
         const latestEntity = latest ? this.resolveEntityForState(latest) : null;
-        const latestRendered = latestEntity ? this.rendered(latestEntity.id) : null;
-        if (this.pending.get(uuid) !== marker || !latest?.asset?.available
-            || latest.asset.bundleSha256 !== row.asset.bundleSha256
-            || latestRendered !== rendered || latestEntity?.uuid?.toLowerCase() !== uuid) {
+        const latestRendered = this.liveGroup(latest, latestEntity);
+        if (this.pending.get(uuid) !== marker || !latest || !sameAppearance(latest, row)) {
           actor.dispose();
           return;
         }
-        const hidden = new Map();
-        this.hideVanilla(rendered, actor.root, hidden);
-        rendered.add(actor.root);
-        this.actors.set(uuid, { actor, rendered, hidden, anchorAt: 0, anchor: null });
+        if (!latestRendered) {
+          // A renderer rebuild may briefly remove the group while textures
+          // load. Keep it off-scene; never replace a newly projected player.
+          if (!latestEntity || nativeMaid(latestEntity)) this.cacheDetached(uuid, actor);
+          else actor.dispose();
+          return;
+        }
+        this.suppressArmor();
+        this.attach(uuid, actor, latestRendered);
       }).catch(error => {
         if (this.pending.get(uuid) === marker) this.failures.set(uuid, String(error?.message ?? error));
       }).finally(() => {
@@ -470,6 +568,7 @@ export class ModernViewerMaids {
     return {
       states: this.states.size,
       rendered: this.actors.size,
+      detached: this.detached.size,
       pending: this.pending.size,
       failed: this.failures.size,
       errors: [...this.failures.values()],

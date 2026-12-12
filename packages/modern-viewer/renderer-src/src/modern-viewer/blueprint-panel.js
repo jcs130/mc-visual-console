@@ -1,8 +1,8 @@
-import { BufferGeometry, Float32BufferAttribute, LineBasicMaterial, LineSegments } from 'three';
+import { BoxGeometry, Color, InstancedBufferAttribute, InstancedMesh, Matrix4, ShaderMaterial } from 'three';
 
 const legend = {
-  '+': ['已建', '#57dbb1'], '-': ['缺少', '#ffc260'], '!': ['错放', '#ff7782'],
-  x: ['多余', '#d898ff'], '~': ['图外', '#8295ad'], '?': ['未知', '#e3e8f2'], '.': ['空位', '#24384b'],
+  '+': ['已建', '#57dbb1'], '-': ['缺少', '#68d7ff'], '!': ['错放', '#ffba4a'],
+  x: ['多余', '#ff626e'], '~': ['图外', '#8295ad'], '?': ['未知', '#e3e8f2'], '.': ['空位', '#24384b'],
 };
 
 export function inspectSite(site) {
@@ -28,191 +28,175 @@ export function inspectSite(site) {
   return { counts, first: Math.max(0, first) };
 }
 
-// One batched wireframe per selected floor. No meshes in the game or the agent's capture scene.
-function markLayer(site, y) {
-  const origin = globalThis.world?.sceneOrigin;
-  if (!origin?.addAndTrack) return;
-  const points = [], colors = [];
-  const row = site.layers[y], width = site.size[0];
-  for (let i = 0; i < row.length; i++) {
-    const c = row[i];
-    if (!'+-!x'.includes(c)) continue;
-    const x = i % width, z = Math.floor(i / width);
-    const rgb = legend[c][1].slice(1).match(/../g).map(n => (parseInt(n, 16) / 255) ** 2.2);
-    for (let corner = 0; corner < 8; corner++) for (const bit of [1, 2, 4]) {
-      if (corner & bit) continue;
-      for (const p of [corner, corner | bit]) {
-        points.push(x + (p & 1 ? .96 : .04), p & 2 ? .96 : .04, z + (p & 4 ? .96 : .04));
-        colors.push(...rgb);
-      }
+// A single instanced pass across all floors. The real world's depth buffer occludes
+// the overlay. No picking, scene lights, shadow maps or changes to the voxel data.
+export function createSiteOverlay(site, mode = 'all') {
+  const report = inspectSite(site);
+  if (!report || mode === 'off') return null;
+  const codes = mode === 'all' ? '+-!x' : '-!x';
+  const count = [...codes].reduce((n, key) => n + report.counts[key], 0);
+  if (!count) return null;
+  const geometry = new BoxGeometry(1, 1, 1);
+  const density = new Float32Array(count);
+  geometry.setAttribute('fillAlpha', new InstancedBufferAttribute(density, 1));
+  const material = new ShaderMaterial({
+    transparent: true, depthTest: true, depthWrite: false, toneMapped: false,
+    vertexShader: `
+      attribute float fillAlpha;
+      varying vec2 cellUv;
+      varying vec4 tint;
+      void main() {
+        cellUv = uv;
+        tint = vec4(instanceColor, fillAlpha);
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      varying vec2 cellUv;
+      varying vec4 tint;
+      void main() {
+        vec2 d = min(cellUv, 1.0 - cellUv) / max(fwidth(cellUv), vec2(0.0001));
+        float edge = 1.0 - smoothstep(0.25, 1.4, min(d.x, d.y));
+        float alpha = mix(tint.a, tint.a < 0.05 ? 0.30 : 0.88, edge);
+        gl_FragColor = vec4(tint.rgb, alpha);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh = new InstancedMesh(geometry, material, count);
+  mesh.name = 'blueprint-site-check';
+  mesh.renderOrder = 19;
+  mesh.raycast = () => {};
+  const colors = Object.fromEntries([...codes].map(k => [k, new Color(legend[k][1])]));
+  const matrix = new Matrix4(), width = site.size[0];
+  let j = 0;
+  for (let y = 0; y < site.layers.length; y++) {
+    const layer = site.layers[y];
+    for (let i = 0; i < layer.length; i++) {
+      const c = layer[i];
+      if (!colors[c]) continue;
+      const size = c === '-' ? .966 : 1.008;
+      matrix.makeScale(size, size, size).setPosition(i % width + .5, y + .5, Math.floor(i / width) + .5);
+      mesh.setMatrixAt(j, matrix);
+      mesh.setColorAt(j, colors[c]);
+      density[j++] = c === '+' ? .025 : c === '-' ? .09 : .23;
     }
   }
-  if (!points.length) return;
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new Float32BufferAttribute(points, 3));
-  geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
-  const material = new LineBasicMaterial({ vertexColors: true, transparent: true, opacity: .78,
-    depthWrite: false, depthTest: false, toneMapped: false });
-  const lines = new LineSegments(geometry, material);
-  const [ax, ay, az] = site.anchor;
-  origin.addAndTrack(lines);
-  lines.position.set(origin.toSceneX(ax), origin.toSceneY(ay + y), origin.toSceneZ(az));
-  lines.renderOrder = 2000;
-  return () => { origin.removeAndUntrack(lines); geometry.dispose(); material.dispose(); };
+  return mesh;
 }
 
-export function installBlueprintPanel(socket, layout) {
-  function node(parent, tag, text = '', title = '') {
+export function attachSiteOverlay(origin, site, mode) {
+  if (!origin?.addAndTrack) return;
+  const mesh = createSiteOverlay(site, mode);
+  if (!mesh) return;
+  origin.addAndTrack(mesh);
+  // SceneOrigin proxies position.set and subtracts the floating origin itself.
+  mesh.position.set(...site.anchor);
+  return () => {
+    origin.removeAndUntrack(mesh);
+    mesh.dispose();
+    mesh.geometry.dispose();
+    mesh.material.dispose();
+  };
+}
+
+export function installBlueprintPanel(socket, layout, godState = () => null) {
+  function node(parent, tag, text = '') {
     const el = document.createElement(tag);
-    if (tag === 'button') el.type = 'button';
     el.textContent = text;
-    if (title) el.title = title;
     parent.append(el);
     return el;
   }
-  const style = node(document.head, "style");
-  style.textContent = `
-/* Site inspection is local to the viewer and does not resize the game canvas. */
-#viewer-blueprint{color:#edfafb;font:500 13px/1.35 system-ui,sans-serif;font-variant-numeric:tabular-nums;user-select:none}
-#viewer-blueprint :is(header,footer){display:flex;gap:4px;align-items:center;justify-content:space-between}
-#viewer-blueprint strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;flex:1}
-#viewer-blueprint b{color:#70ecc1;font-size:12px}
-#viewer-blueprint button{background:#90c6ee17;color:inherit;border:1px solid #b8d8ff20;border-radius:5px;min-width:22px;padding:2px 4px;cursor:pointer;font:inherit}
-#viewer-blueprint button:hover,#viewer-blueprint button[aria-pressed=true]{background:#347774}
-#viewer-blueprint button:disabled{opacity:.38;cursor:default}
-#viewer-blueprint progress{display:block;width:100%;height:4px;margin:7px 0;appearance:none;accent-color:#57dbb1}
+  node(document.head, 'style').textContent = `
+#viewer-blueprint{font:500 12px/1.4 system-ui,sans-serif;color:#edf7fc;font-variant-numeric:tabular-nums}
+@media(max-height:850px){#viewer-blueprint{order:-1;padding:6px}}
+#viewer-blueprint :is(header,footer){display:flex;align-items:center;justify-content:space-between;gap:4px}
+#viewer-blueprint strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#viewer-blueprint b{color:#70ecc1;white-space:nowrap}
+#viewer-blueprint small{display:flex;flex-wrap:wrap;gap:2px 8px;font-size:11px}
+#viewer-blueprint button{color:inherit;background:#90c6ee12;border:1px solid #b8d8ff36;border-radius:5px;white-space:nowrap;font:inherit;cursor:pointer;padding:2px 6px}
+#viewer-blueprint button:hover{background:#296071}
+#viewer-blueprint progress{display:block;width:100%;height:4px;margin:6px 0;appearance:none;accent-color:#57dbb1}
 #viewer-blueprint progress::-webkit-progress-bar{background:#284157;border-radius:2px}
 #viewer-blueprint progress::-webkit-progress-value{background:#57dbb1;border-radius:2px}
-#viewer-blueprint canvas{display:block;position:static;width:100%;height:clamp(78px,13vh,148px);margin:4px auto 8px;cursor:crosshair;background:#08132180;border-radius:4px}
-#viewer-blueprint footer button:nth-child(2){flex:1;white-space:nowrap}
-#viewer-blueprint .bp-counts{margin:6px 0 3px;display:grid;grid-template-columns:1fr 1fr;gap:2px 6px;text-align:center;font-weight:650}
-#viewer-blueprint small{display:block;color:#c0d2df;text-align:center;white-space:nowrap;font-size:11px}
-@media(max-height:900px){#viewer-blueprint{font-size:12px;padding:6px}#viewer-blueprint canvas{height:clamp(64px,10vh,85px);margin:2px 0}#viewer-blueprint progress{margin:4px 0}#viewer-blueprint .bp-counts{margin:4px 0;gap:1px;grid-template-columns:repeat(3,1fr);font-size:11px}#viewer-blueprint small{font-size:10px}}
 `;
   const panel = node(document.body, 'section');
   panel.id = 'viewer-blueprint';
-  panel.setAttribute('aria-label', '建筑蓝图逐层对照');
+  panel.setAttribute('aria-label', '建筑三维实测进度');
   panel.hidden = true;
-  const head = node(panel, 'header'), heading = node(head, 'strong');
-  const fraction = node(head, 'b');
-  const fold = node(head, 'button', '−', '收起或展开蓝图');
-  const detail = node(panel, 'div');
-  const bar = node(detail, 'progress');
-  const chart = node(detail, 'canvas');
-  chart.width = 440; chart.height = 252;
-  const controls = node(detail, 'footer');
-  const down = node(controls, 'button', '‹', '下一层');
-  const auto = node(controls, 'button', '', '自动定位第一个未完成层');
-  const up = node(controls, 'button', '›', '上一层');
-  const overlay = node(controls, 'button', '叠图', '在实景中标出本层已建、缺少、错放及多余格');
-  const list = node(detail, 'div');
-  list.className = 'bp-counts';
-  list.title = '全楼统计。多余指蓝图要求留空，图外指蓝图未指定的占用，可能是家具或地形。';
-  const tip = node(detail, 'small', '上北下南 · 全楼统计');
-  let site, y = 0, manual = false, markers = false, unmark, grid, signature, pending, timer, generation = 0;
-  const visible = () => layout.visible('blueprint');
-  function draw() {
-    unmark?.(); unmark = null;
-    if (!site || !visible() || detail.hidden) return;
-    const [width, height, depth] = site.size;
-    const ctx = chart.getContext('2d');
-    ctx.clearRect(0, 0, chart.width, chart.height);
-    const step = Math.min(42, chart.width / width, chart.height / depth);
-    const left = (chart.width - width * step) / 2, top = (chart.height - depth * step) / 2;
-    grid = { left, top, step };
-    const cells = site.layers[y];
-    for (let i = 0; i < cells.length; i++) {
-      const x = left + (i % width) * step, z = top + Math.floor(i / width) * step;
-      const state = cells[i], pad = step * .055;
-      ctx.fillStyle = legend[state][1];
-      ctx.fillRect(x + pad, z + pad, step - pad * 2, step - pad * 2);
-      if (state === '-' || state === '~') {
-        ctx.fillStyle = state === '-' ? '#473b2d' : '#293649';
-        ctx.fillRect(x + step * .18, z + step * .18, step * .64, step * .64);
-      }
-      if ('?!x'.includes(state) && step >= 12) {
-        ctx.fillStyle = '#141e2e'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.font = 'bold ' + Math.round(step * .68) + 'px sans-serif';
-        ctx.fillText(state === 'x' ? '×' : state, x + step / 2, z + step / 2);
-      }
-    }
-    down.disabled = !y; up.disabled = y === height - 1;
-    auto.textContent = (manual ? '' : '自动 ') + (y + 1) + '/' + height + ' 层';
-    overlay.setAttribute('aria-pressed', String(markers));
-    tip.textContent = 'Y ' + (site.anchor[1] + y) + ' · 上北下南 · 全楼统计';
-    if (markers) unmark = markLayer(site, y);
-  }
+  const head = node(panel, 'header'), title = node(head, 'strong'), fraction = node(head, 'b');
+  const bar = node(panel, 'progress'), foot = node(panel, 'footer'), counts = node(foot, 'small');
+  const toggle = node(foot, 'button');
+  toggle.type = 'button';
+  toggle.title = '切换整栋对照、仅显示差异或隐藏三维标记';
+  const labels = { all: '三维对照', diff: '仅差异', off: '已隐藏' };
+  let mode = 'all', site, attached, signature, detach, pending, timer, generation = 0;
   function show(next) {
-    const report = inspectSite(next);
-    if (!report) { site = null; signature = ''; panel.hidden = true; draw(); return; }
-    const key = JSON.stringify([next.key, next.anchor, next.size]);
-    if (key === signature && site && site.name === next.name && site.matched === next.matched && site.total === next.total
-      && site.layers.every((row, i) => row === next.layers[i])) return;
-    if (key !== signature) { signature = key; manual = false; markers = false; }
-    site = next; panel.hidden = false;
-    heading.textContent = '蓝图 · ' + site.name;
-    fraction.textContent = site.matched + '/' + site.total;
-    bar.max = site.total; bar.value = site.matched;
-    bar.title = '施工主格，不重复计入门和床的从属格';
-    list.replaceChildren();
-    for (const [code, count] of Object.entries(report.counts)) {
-      if (code === '.' || (!count && '?~'.includes(code))) continue;
-      const badge = node(list, 'span', legend[code][0] + ' ' + count);
-      badge.style.color = legend[code][1];
+    site = next;
+    const origin = globalThis.world?.sceneOrigin;
+    const view = godState();
+    const ok = next && layout.visible('blueprint') && !view?.rehearsalActive
+      && (!view?.activeBuildingKey || view.activeBuildingKey === next.key);
+    const key = ok && JSON.stringify([mode, next.key, next.name, next.anchor, next.size, next.matched, next.total, next.layers]);
+    if (key && key === signature && origin === attached) return;
+    detach?.(); detach = signature = attached = null;
+    const report = ok && inspectSite(next);
+    panel.hidden = !report;
+    if (!report) return;
+    signature = key;
+    title.textContent = title.title = next.name;
+    const pct = Math.floor(next.matched * 100 / next.total);
+    fraction.textContent = next.matched + '/' + next.total + ' · ' + pct + '%';
+    bar.max = next.total; bar.value = next.matched;
+    bar.setAttribute('aria-label', '按实际匹配方块计算的进度');
+    counts.replaceChildren();
+    for (const c of '+-!x?') {
+      if (!report.counts[c]) continue;
+      node(counts, 'span', legend[c][0] + ' ' + report.counts[c]).style.color = legend[c][1];
     }
-    if (!manual) y = report.first;
-    draw();
+    toggle.textContent = labels[mode];
+    attached = origin;
+    detach = attachSiteOverlay(origin, next, mode);
   }
-  chart.onpointermove = event => {
-    if (!site || !grid) return;
-    const rect = chart.getBoundingClientRect();
-    const x = Math.floor(((event.clientX - rect.left) * chart.width / rect.width - grid.left) / grid.step);
-    const z = Math.floor(((event.clientY - rect.top) * chart.height / rect.height - grid.top) / grid.step);
-    if (x < 0 || z < 0 || x >= site.size[0] || z >= site.size[2]) return;
-    const state = site.layers[y][z * site.size[0] + x];
-    tip.textContent = legend[state][0] + ' · ' + [x,y,z].map((n,i) => n + site.anchor[i]).join(', ');
+  toggle.onclick = () => {
+    mode = mode === 'all' ? 'diff' : mode === 'diff' ? 'off' : 'all';
+    show(site);
   };
-  chart.onpointerleave = () => { if (site) tip.textContent = 'Y ' + (site.anchor[1] + y) + ' · 上北下南 · 全楼统计'; };
-  down.onclick = () => { if (y > 0) { manual = true; y--; draw(); } };
-  up.onclick = () => { if (site && y + 1 < site.size[1]) { manual = true; y++; draw(); } };
-  auto.onclick = () => { manual = false; if (site) { y = inspectSite(site).first; draw(); } };
-  overlay.onclick = () => { markers = !markers; draw(); };
-  fold.onclick = () => { detail.hidden = !detail.hidden; fold.textContent = detail.hidden ? '+' : '−'; draw(); };
-  for (const event of ['pointerdown','mousedown','click','wheel']) panel.addEventListener(event, e => e.stopPropagation());
-
+  for (const event of ['pointerdown', 'mousedown', 'click', 'wheel']) panel.addEventListener(event, e => e.stopPropagation());
+  function schedule(ms) {
+    clearTimeout(timer);
+    if (socket.connected && layout.visible('blueprint')) timer = setTimeout(poll, ms);
+  }
   function reset() {
     ++generation; clearTimeout(timer); pending?.abort(); pending = null; show(null);
   }
   async function poll() {
-    if (!socket.connected || pending) return;
+    if (!socket.connected || pending || !layout.visible('blueprint')) return;
     const epoch = generation;
     const controller = new AbortController();
     pending = controller;
     const timeout = setTimeout(() => controller.abort(), 4500);
     try {
-      if (visible()) {
-        const response = await fetch('/buildings/diff', { cache: 'no-store', signal: controller.signal });
-        const next = response.ok ? (await response.json()).site : null;
-        if (epoch === generation) show(next);
-      } else show(null);
-    } catch { if (epoch === generation) show(null); }
-    finally {
+      const response = await fetch('/buildings/diff', {cache: 'no-store', signal: controller.signal});
+      const next = response.ok ? (await response.json()).site : null;
+      if (generation === epoch) show(next);
+    } catch {
+      if (generation === epoch) show(null);
+    } finally {
       clearTimeout(timeout);
-      if (epoch === generation) {
-        pending = null;
-        timer = setTimeout(poll, site ? 3000 : 9000);
-      }
+      if (generation === epoch) { pending = null; schedule(site ? 3000 : 9000); }
     }
   }
+  let wasVisible = layout.visible('blueprint');
   const observer = new MutationObserver(() => {
-    if (!visible()) { unmark?.(); unmark = null; }
-    else if (site && markers && !unmark) draw();
+    const visible = layout.visible('blueprint');
+    if (visible === wasVisible) return;
+    wasVisible = visible;
+    if (visible) schedule(0);
+    else reset();
   });
-  observer.observe(document.body, {attributes:true, attributeFilter:['data-viewer-clean']});
-  document.querySelector('[data-viewer-component=blueprint]')?.addEventListener('change', draw);
-  socket.on('connect', poll);
+  observer.observe(document.body, { attributes: true, attributeFilter: ['data-viewer-clean'] });
+  socket.on('connect', () => schedule(0));
   socket.on('disconnect', reset);
-  socket.on('viewerReset', reset);
-  socket.on('buildingCatalog', () => { clearTimeout(timer); void poll(); });
-  if (socket.connected) void poll();
+  socket.on('viewerReset', () => { reset(); schedule(350); });
+  socket.on('buildingCatalog', () => schedule(150));
+  schedule(0);
 }
