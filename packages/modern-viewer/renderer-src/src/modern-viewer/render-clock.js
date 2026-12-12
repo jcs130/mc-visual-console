@@ -8,3 +8,19 @@ export function nextRenderClock(now,previous,limit) {
   if(elapsed<interval-tolerance)return null;
   return previous+Math.max(1,Math.floor((elapsed+tolerance)/interval))*interval;
 }
+
+// One presentation time for the entire draw. A slow update earlier in the
+// frame must not move later entities (or the camera) further down the track.
+let frameAt;
+export function renderSampleTime() {
+  return frameAt ?? performance.now();
+}
+export function renderAtTime(renderer, resized, at) {
+  const previous = frameAt;
+  frameAt = Number.isFinite(at) ? at : performance.now();
+  try {
+    return renderer.frameRender(resized);
+  } finally {
+    frameAt = previous;
+  }
+}

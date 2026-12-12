@@ -55,6 +55,18 @@ test('stationary scan packets do not spin a follow camera; travel turns at a bou
     assert.ok(d.heading<-1);
   }finally{d.dispose();}
 });
+test('sustained travel does not pause steering at repeated 300ms baseline boundaries',()=>{
+  const d=new CameraDirector();
+  try {
+    const s=settings({turnSpeed:.5,collision:false});
+    let last=0;
+    for(let i=0;i<120;i++){
+      d.update(target({position:{x:i*.05,y:64,z:0}}),s,i*1000/60);
+      if(i>10)near(last-d.heading,.5/60);
+      last=d.heading;
+    }
+  } finally {d.dispose();}
+});
 test('target switches, long gaps and teleports snap to the new target without sweeping across terrain',()=>{
   const d=new CameraDirector();
   try{
@@ -154,7 +166,7 @@ test('client integration preserves floating world origin, model framing and conf
   const context={Vec3,world,cameraDirector:d,cameraSettings:settings({fov:47,collision:false}),focusedCharacterId:null,
     pendingAvatarState:{entity:{uuid:'self',yaw:.5,height:1.8}},latestPosition:{yaw:.5},
     resolveObserverTargetPosition:()=>({position}),performance:{now:()=>0},cameraSettingsUi:{status(){}},
-    document:{hidden:false},scheduleCortiCameraFrame:()=>frames++,dungeonRoomCoverCache:null,
+    document:{hidden:false},renderSampleTime:()=>0,scheduleCortiCameraFrame:()=>frames++,dungeonRoomCoverCache:null,
     viewer:{playerState:{reactive:{eyeHeight:1.62}},inWorldRenderingConfig:{fov:75},
       updateCamera(p,yaw,pitch){Object.assign(origin,{x:p.x,y:p.y+1.62,z:p.z});Object.assign(world.cameraWorldPos,origin);
         parent.rotation.set(pitch,yaw,0,'YXZ');parent.updateMatrixWorld(true);}}};
@@ -163,7 +175,7 @@ test('client integration preserves floating world origin, model framing and conf
     near(origin.x,d.lastPose.position.x);near(origin.y,d.lastPose.position.y);near(origin.z,d.lastPose.position.z);
     const focus=d.lastPose.focus,projected=new Vector3(focus.x-origin.x,focus.y-origin.y,focus.z-origin.z).project(camera);
     near(projected.x,0);near(projected.y,0);assert.equal(camera.fov,47);assert.equal(context.viewer.inWorldRenderingConfig.fov,47);
-    assert.equal(frames,1);assert.deepEqual(position,{x:-13000.5,y:80,z:32000.5});
+    assert.equal(frames,0,'the renderer owns the only camera clock');assert.deepEqual(position,{x:-13000.5,y:80,z:32000.5});
     const stable={...d.lastPose.position};for(let i=0;i<30;i++)apply();
     for(const axis of ['x','y','z'])near(d.lastPose.position[axis],stable[axis]);
     context.cameraDirector=null;assert.equal(apply(),false,'photo/OBS paths without a director stay untouched');

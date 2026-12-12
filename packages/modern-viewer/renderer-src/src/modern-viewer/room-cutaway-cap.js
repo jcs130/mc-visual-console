@@ -1,4 +1,8 @@
-import { BufferGeometry, Float32BufferAttribute, Mesh, MeshBasicMaterial } from 'three';
+import { BufferAttribute, BufferGeometry, DynamicDrawUsage, Mesh, MeshBasicMaterial, Sphere, Vector3 } from 'three';
+
+const MAX_RADIUS = 96;
+const offsetX = [0, 0, 1, 0, 1, 1];
+const offsetZ = [0, 1, 1, 0, 1, 0];
 
 // A voxel mesher emits exposed faces only. An observer inside rock therefore
 // sees through the solid interior even when no fragment is discarded. Close
@@ -18,28 +22,42 @@ export function originalCubeTop(provider, block) {
   return !face?.rotation && t && [t.u, t.v, t.su, t.sv].every(Number.isFinite) ? t : null;
 }
 
-export function buildRoomCap({ cache, provider, center, radius = 32 }) {
-  const positions = [], uvs = [], textures = new Map();
+export function buildRoomCap({ cache, provider, center, radius = 32 }, buffers) {
+  const textures = new Map();
   const x0 = Math.floor(center.x), z0 = Math.floor(center.z), floor = Math.floor(center.y);
-  let unavailable = 0;
+  const plane = center.y + .06, sampleY = Math.floor(plane);
+  const localY = buffers ? 0 : plane - floor;
+  const direct = typeof cache.opaqueStateId === 'function';
+  let positions, uvs, p = 0, u = 0, unavailable = 0;
   for (let z = z0 - radius; z <= z0 + radius; z++) for (let x = x0 - radius; x <= x0 + radius; x++) {
     // The shader never fades terrain below the actor's feet. Close that same
     // plane, including solid columns whose connected walkable floor is higher
     // or lower. A roof-height cap can leave the entire rock interior open.
-    const point = { x: x + .5, y: center.y + .06, z: z + .5 };
-    const block = cache.blockAt(x, Math.floor(point.y), z);
-    if (!block || !cache.isOpaqueFullBlock(x, Math.floor(point.y), z)) continue;
-    if (!textures.has(block.stateId)) textures.set(block.stateId, originalCubeTop(provider, block));
-    const t = textures.get(block.stateId);
+    // Only materialize a prismarine Block when resolving a new visible UV.
+    let state, block;
+    if (direct) state = cache.opaqueStateId(x, sampleY, z);
+    else if (cache.isOpaqueFullBlock(x, sampleY, z)) {
+      block = cache.blockAt(x, sampleY, z);
+      state = block?.stateId;
+    }
+    if (state == null) continue;
+    let t = textures.get(state);
+    if (t === undefined) {
+      block ??= cache.blockAt(x, sampleY, z);
+      t = block ? originalCubeTop(provider, block) : null;
+      textures.set(state, t);
+    }
     if (!t) { unavailable++; continue; }
-    const corners = [[x, z], [x, z + 1], [x + 1, z + 1], [x + 1, z]];
-    const uv = [[t.u, t.v], [t.u, t.v + t.sv], [t.u + t.su, t.v + t.sv], [t.u + t.su, t.v]];
-    for (const i of [0, 1, 2, 0, 2, 3]) {
-      positions.push(corners[i][0] - x0, point.y - floor, corners[i][1] - z0);
-      uvs.push(...uv[i]);
+    if (!positions) ({ positions, uvs } = buffers ? buffers(radius) : { positions: [], uvs: [] });
+    for (let i = 0; i < 6; i++) {
+      positions[p++] = x - x0 + offsetX[i];
+      positions[p++] = localY;
+      positions[p++] = z - z0 + offsetZ[i];
+      uvs[u++] = t.u + offsetX[i] * t.su;
+      uvs[u++] = t.v + offsetZ[i] * t.sv;
     }
   }
-  return { positions, uvs, origin: { x: x0, y: floor, z: z0 }, faces: positions.length / 18, unavailable };
+  return { positions: positions ?? [], uvs: uvs ?? [], origin: { x: x0, y: buffers ? plane : floor, z: z0 }, faces: p / 18, unavailable };
 }
 
 export function createRoomCutawayCap(world, getCache) {
@@ -50,6 +68,20 @@ export function createRoomCutawayCap(world, getCache) {
   mesh.visible = false;
   world.scene.add(mesh);
   let signature = null, origin = null, lastCache = null, lastProvider = null, rebuilds = 0, faces = 0, unavailable = 0;
+  let revision, capacity = 0;
+  function buffers(radius) {
+    const required = (2 * radius + 1) ** 2;
+    if (capacity < required) {
+      capacity = Math.min((2 * MAX_RADIUS + 1) ** 2, Math.max(required, capacity * 2));
+      const geometry = new BufferGeometry();
+      geometry.setAttribute('position', new BufferAttribute(new Float32Array(capacity * 18), 3).setUsage(DynamicDrawUsage));
+      geometry.setAttribute('uv', new BufferAttribute(new Float32Array(capacity * 12), 2).setUsage(DynamicDrawUsage));
+      geometry.boundingSphere = new Sphere(new Vector3(.5, 0, .5), 0);
+      mesh.geometry.dispose();
+      mesh.geometry = geometry;
+    }
+    return { positions: mesh.geometry.attributes.position.array, uvs: mesh.geometry.attributes.uv.array };
+  }
   function updateOrigin() {
     if (!origin) return;
     const o = world.sceneOrigin;
@@ -60,21 +92,32 @@ export function createRoomCutawayCap(world, getCache) {
       const cache = getCache(), resources = world.resourcesManager?.currentResources;
       mesh.visible = !!(active && region?.roomMask?.contains(region.center) && cache && resources?.worldBlockProvider);
       if (!mesh.visible) return;
-      const { center, camera, roomMask } = region;
-      const radius = Math.max(1, Math.min(96, Math.ceil(Math.max(region.radius ?? 32,
+      const { center, camera } = region;
+      const radius = Math.max(1, Math.min(MAX_RADIUS, Math.ceil(Math.max(region.radius ?? 32,
         Math.hypot(camera.x - center.x, camera.z - center.z) + 2))));
-      const key = [Math.floor(center.x), center.y, Math.floor(center.z), radius, cache.revision].join(',');
-      if (signature !== key || lastCache !== cache || lastProvider !== resources.worldBlockProvider) {
-        const data = buildRoomCap({ cache, provider: resources.worldBlockProvider, center, radius });
-        const geometry = new BufferGeometry();
-        geometry.setAttribute('position', new Float32BufferAttribute(data.positions, 3));
-        geometry.setAttribute('uv', new Float32BufferAttribute(data.uvs, 2));
-        geometry.computeBoundingSphere();
-        mesh.geometry.dispose(); mesh.geometry = geometry;
+      const x = Math.floor(center.x), z = Math.floor(center.z), y = Math.floor(center.y + .06);
+      const key = [x, y, z, radius].join(',');
+      const changed = cache.changedSince?.(revision, x, z, radius, y, y) ?? revision !== cache.revision;
+      revision = cache.revision;
+      if (signature !== key || changed || lastCache !== cache || lastProvider !== resources.worldBlockProvider) {
+        const data = buildRoomCap({ cache, provider: resources.worldBlockProvider, center, radius }, buffers);
         origin = data.origin; faces = data.faces; unavailable = data.unavailable; rebuilds++;
+        mesh.geometry.setDrawRange(0, faces * 6);
+        if (faces) {
+          // Attribute capacity can exceed the draw range. Never include stale
+          // vertices in culling bounds or re-upload the unused buffer tail.
+          mesh.geometry.boundingSphere.radius = Math.SQRT2 * (radius + .5);
+          for (const attribute of [mesh.geometry.attributes.position, mesh.geometry.attributes.uv]) {
+            attribute.clearUpdateRanges();
+            attribute.addUpdateRange(0, faces * 6 * attribute.itemSize);
+            attribute.needsUpdate = true;
+          }
+        }
         signature = key;
         lastCache = cache; lastProvider = resources.worldBlockProvider;
       }
+      mesh.visible = faces > 0;
+      origin.y = center.y + .06;
       if (material.map !== world.material?.map) { material.map = world.material?.map; material.needsUpdate = true; }
       updateOrigin();
     },

@@ -9,9 +9,14 @@ const readVector = (v, channel) => {
   if (!vector(v)) throw Error('YSM_KEYFRAME_UNSUPPORTED');
   return v.map(compilePaperMolang);
 };
+function evaluateVector(expressions,context,out) {
+  for(let i=0;i<3;i++)out[i]=expressions[i](context);
+  return out;
+}
+const interpolationScratch = () => ({to:[0,0,0],before:[0,0,0],after:[0,0,0]});
 function compileTrack(source, channel) {
   if (vector(source) || Number.isFinite(source) || typeof source === 'string') {
-    const v = readVector(source, channel); return (_time, context) => v.map(fn => fn(context));
+    const v = readVector(source, channel); return (_time, context, out=[0,0,0]) => evaluateVector(v,context,out);
   }
   if (!object(source) || !Object.keys(source).length || Object.keys(source).length > 512) throw Error('YSM_KEYFRAME_UNSUPPORTED');
   const frames = Object.entries(source).map(([key, v]) => {
@@ -21,17 +26,24 @@ function compileTrack(source, channel) {
     const pre = readVector(structured ? v.pre ?? v.post : v, channel), post = readVector(structured ? v.post ?? v.pre : v, channel);
     return {time:Number(key),pre,post,mode};
   }).sort((a,b) => a.time-b.time);
-  const read = (v, context) => v.map(fn => fn(context));
-  return (time, context) => {
-    if (time < frames[0].time) return read(frames[0].pre,context);
-    const last = frames.at(-1); if (time >= last.time) return read(last.post,context);
-    const index = frames.findIndex(frame => frame.time > time), a = frames[index-1], b = frames[index];
-    const from = read(a.post,context), to = read(b.pre,context), t = (time-a.time)/(b.time-a.time);
+  const last = frames.at(-1);
+  return (time, context, out=[0,0,0], scratch) => {
+    if (time < frames[0].time) return evaluateVector(frames[0].pre,context,out);
+    if (time >= last.time) return evaluateVector(last.post,context,out);
+    let index=1;
+    while(index<frames.length && frames[index].time<=time)index++;
+    const a=frames[index-1], b=frames[index];
+    // Molang can assign variables. Evaluate complete vectors in author order.
+    scratch??=interpolationScratch();
+    const from=evaluateVector(a.post,context,out), to=evaluateVector(b.pre,context,scratch.to), t=(time-a.time)/(b.time-a.time);
     if (b.mode === 'catmullrom') {
-      const before = read(frames[Math.max(0,index-2)].post,context), after = read(frames[Math.min(frames.length-1,index+1)].pre,context);
-      return from.map((v,i) => catmull(before[i],v,to[i],after[i],t));
+      const before = evaluateVector(frames[Math.max(0,index-2)].post,context,scratch.before);
+      const after = evaluateVector(frames[Math.min(frames.length-1,index+1)].pre,context,scratch.after);
+      for(let i=0;i<3;i++)out[i]=catmull(before[i],from[i],to[i],after[i],t);
+    } else {
+      for(let i=0;i<3;i++)out[i]=from[i]+(to[i]-from[i])*t;
     }
-    return from.map((v,i) => v+(to[i]-v)*t);
+    return out;
   };
 }
 export function compilePaperYsmClip(definition, name, bones) {
@@ -56,30 +68,49 @@ export function compilePaperYsmClip(definition, name, bones) {
   if(timeline.length>128) throw Error('YSM_TIMELINE_BUDGET');
   return {name,length,loop:clip.loop===true,hold:clip.loop==='hold_on_last_frame',tracks,timeline,ignoredBones};
 }
-export function samplePaperYsmClip(clip, seconds, context, cursor={cycle:-1,time:-1}) {
-  const cycle = clip.loop && clip.length ? Math.floor(seconds/clip.length) : 0;
-  const time = clip.length ? clip.loop ? seconds%clip.length : Math.min(seconds,clip.length) : 0;
+function trackError(context,error) {
+  if(!Array.isArray(context.errors))throw error;
+  context.errors.push(error.message);
+}
+function beginClip(clip,seconds,context,cursor,loop) {
+  const cycle = loop && clip.length ? Math.floor(seconds/clip.length) : 0;
+  const time = clip.length ? loop ? seconds%clip.length : Math.min(seconds,clip.length) : 0;
   // Process event keyframes once, including time zero. New action tokens receive
   // a fresh cursor while Molang variables persist for original sword combos.
   const start = cycle === cursor.cycle && time >= cursor.time ? cursor.time : -1;
   context.queries['query.anim_time'] = time;
-  const read = fn => {try{return fn();}catch(error){if(!Array.isArray(context.errors))throw error;context.errors.push(error.message);return undefined;}};
-  for (const event of clip.timeline) if (event.time>start && event.time<=time) for (const command of event.commands) read(()=>command(context));
+  for (const event of clip.timeline) if (event.time>start && event.time<=time) for (const command of event.commands) {
+    try{command(context);}catch(error){trackError(context,error);}
+  }
   cursor.cycle=cycle;cursor.time=time;
-  return new Map(clip.tracks.map(([bone,channels])=>[bone,Object.fromEntries(Object.entries(channels).map(([channel,sample])=>[channel,read(()=>sample(time,context))]).filter(([,value])=>value!==undefined))]));
+  return time;
+}
+export function samplePaperYsmClip(clip, seconds, context, cursor={cycle:-1,time:-1}) {
+  const time=beginClip(clip,seconds,context,cursor,clip.loop);
+  const pose=new Map(),scratch=interpolationScratch();
+  for(const [name,channels] of clip.tracks) {
+    const values={};
+    for(const [channel,sample] of Object.entries(channels)){
+      try{values[channel]=sample(time,context,undefined,scratch);}catch(error){trackError(context,error);}
+    }
+    pose.set(name,values);
+  }
+  return pose;
+}
+const validComponent = n => Number.isFinite(n)&&Math.abs(n)<=65536;
+function applyChannel(bone,initial,channel,v,additiveRotation) {
+  if(!v.every(validComponent))throw Error('YSM_ANIMATION_VALUE_INVALID');
+  if(channel==='rotation'){
+    const base=additiveRotation?bone.rotation:initial.rotation;
+    bone.rotation.set(base.x+v[0]*Math.PI/180,base.y+v[1]*Math.PI/180,base.z+v[2]*Math.PI/180,'ZYX');
+  }
+  else if(channel==='position')bone.position.set(initial.position.x+v[0]/16,initial.position.y-v[1]/16,initial.position.z+v[2]/16);
+  else bone.scale.fromArray(v);
 }
 export function applyPaperYsmPose(model, pose, additiveRotation=false) {
   for (const [name,channels] of pose) {
     const bone=model.bones.get(name), initial=model.initial.get(name);
-    for (const [channel,v] of Object.entries(channels)) {
-      if(!v.every(n=>Number.isFinite(n)&&Math.abs(n)<=65536))throw Error('YSM_ANIMATION_VALUE_INVALID');
-      if(channel==='rotation'){
-        const base=additiveRotation?bone.rotation:initial.rotation;
-        bone.rotation.set(base.x+v[0]*Math.PI/180,base.y+v[1]*Math.PI/180,base.z+v[2]*Math.PI/180,'ZYX');
-      }
-      else if(channel==='position')bone.position.set(initial.position.x+v[0]/16,initial.position.y-v[1]/16,initial.position.z+v[2]/16);
-      else bone.scale.fromArray(v);
-    }
+    for (const [channel,v] of Object.entries(channels)) applyChannel(bone,initial,channel,v,additiveRotation);
   }
 }
 export function applyPaperYsmAnimation(model,definition,name,seconds,query={}) {
@@ -124,8 +155,29 @@ export class PaperYsmAnimation {
     this.model=model;this.main=main;this.arm=arm;this.extra=extra;this.controllers=controllers;
     this.selectBase=selectBase;this.lookBone=lookBone;this.adaptMainPose=adaptMainPose;
     this.compiled=new Map();this.layers=new Map();this.variables=Object.create(null);this.selected=[];this.errors=[];this.start=null;
+    this.poseBuffers=new WeakMap();this.scratch=interpolationScratch();
   }
   clip(def,name){let map=this.compiled.get(def);if(!map){map=new Map();this.compiled.set(def,map);}if(!map.has(name))map.set(name,compilePaperYsmClip(def,name,this.model.bones));return map.get(name);}
+  // Private buffers never escape to pose adapters or public sampler callers.
+  // Finish sampling the layer before applying any bones, including on errors.
+  sampleIntoModel(clip,seconds,context,cursor,loop,additiveRotation) {
+    let rows=this.poseBuffers.get(clip);
+    if(!rows){
+      rows=clip.tracks.map(([name,channels])=>({
+        name, tracks:Object.entries(channels).map(([channel,sample])=>({channel,sample,vector:[0,0,0],valid:false}))
+      }));
+      this.poseBuffers.set(clip,rows);
+    }
+    const time=beginClip(clip,seconds,context,cursor,loop);
+    for(const row of rows)for(const track of row.tracks) {
+      try{track.sample(time,context,track.vector,this.scratch);track.valid=true;}
+      catch(error){track.valid=false;trackError(context,error);}
+    }
+    for(const row of rows){
+      const bone=this.model.bones.get(row.name),initial=this.model.initial.get(row.name);
+      for(const track of row.tracks)if(track.valid)applyChannel(bone,initial,track.channel,track.vector,additiveRotation);
+    }
+  }
   apply(state,now) {
     const previous=this.waterTransition?.lastPose;
     let shieldFallback=null;
@@ -171,11 +223,13 @@ export class PaperYsmAnimation {
           row={name,token,length:clip.length,started:now-phase*clip.length*1000,cursor:{cycle:-1,time:-1}};this.layers.set(key,row);
         }
         const age=seconds??(now-row.started)/1000;
-        const sampled=samplePaperYsmClip(loop&&!clip.hold?{...clip,loop:true}:clip,age,context,row.cursor);
-        // Optional verified-source conversion precedes locomotion blending and
-        // live look/hand/hurt overlays. Ordinary models keep the original pose.
-        if(key==='main')this.adaptMainPose?.(sampled,name);
-        applyPaperYsmPose(this.model,sampled,additiveRotation);this.selected.push(name);return true;
+        const repeat=clip.loop||(loop&&!clip.hold);
+        if(key==='main'&&this.adaptMainPose){
+          const sampled=samplePaperYsmClip(repeat===clip.loop?clip:{...clip,loop:repeat},age,context,row.cursor);
+          this.adaptMainPose(sampled,name);
+          applyPaperYsmPose(this.model,sampled,additiveRotation);
+        }else this.sampleIntoModel(clip,age,context,row.cursor,repeat,additiveRotation);
+        this.selected.push(name);return true;
       }catch(error){this.errors.push(error.message);return false;}
     };
     for(let n=0;n<8;n++)if(this.main.animations?.['pre_parallel'+n])layer('pre'+n,this.main,'pre_parallel'+n,{loop:true});

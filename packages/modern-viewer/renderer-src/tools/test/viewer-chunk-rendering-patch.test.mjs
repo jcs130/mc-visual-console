@@ -3,18 +3,22 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
+import { runInNewContext } from 'node:vm';
 import { patchViewerChunkRendering } from '../viewer-chunk-rendering-patch.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rendererPath = path.resolve(__dirname, '../../node_modules/minecraft-renderer/dist/minecraft-renderer.js');
 
-test('patchViewerChunkRendering applies cleanly to bundled minecraft-renderer after worldHeight fix', () => {
+function heightFixedRenderer() {
   const raw = fs.readFileSync(rendererPath, 'utf8');
-  const heightFixed = raw.replace(
+  return raw.replace(
     /for\(let ([A-Za-z_$][\w$]*)=this\.worldMinYRender;\1<this\.worldSizeParams\.worldHeight;\1\+=/g,
     (_, variable) => `for(let ${variable}=this.worldMinYRender;${variable}<this.worldSizeParams.minY+this.worldSizeParams.worldHeight;${variable}+=`,
   );
-  const patched = patchViewerChunkRendering(heightFixed);
+}
+
+test('patchViewerChunkRendering applies cleanly to bundled minecraft-renderer after worldHeight fix', () => {
+  const patched = patchViewerChunkRendering(heightFixedRenderer());
 
   assert.equal(patched.includes('hs=4e4'), true);
   assert.equal(patched.includes('hs=5e3'), false);
@@ -32,4 +36,43 @@ test('patchViewerChunkRendering applies cleanly to bundled minecraft-renderer af
 
 test('patchViewerChunkRendering rejects missing anchors with explicit error codes', () => {
   assert.throws(() => patchViewerChunkRendering('changed'), /VIEWER_CHUNK_EMPTY_SECTION_PENDING_ANCHOR_CHANGED/);
+});
+
+function graphClass(bundle) {
+  const start = bundle.indexOf('var p5=[0,1,2,3,4,5],mu=');
+  const end = bundle.indexOf('var ni=class', start);
+  assert.ok(start >= 0 && end > start);
+  return runInNewContext(bundle.slice(start, end) + 'ri', { d: (o, k, v) => { o[k] = v; } });
+}
+
+test('bundled traversal retains visibility and BFS order through remesh, unload and re-entry', () => {
+  const raw = heightFixedRenderer();
+  const baseline = raw.replace('return Math.abs(u-c)<=t', 'return true');
+  const Reference = graphClass(baseline), Patched = graphClass(patchViewerChunkRendering(raw));
+  const before = new Reference(), after = new Patched(), open = 2 ** 36 - 1;
+  function register(x, y, z, mask) {
+    const record = Object.freeze({ worldX: x + 8, worldY: y + 8, worldZ: z + 8, visibilitySet: mask });
+    for (const g of [before, after]) g.registerSection([x,y,z].join(','), record);
+  }
+  for (let x=-4; x<=4; x++) for (let z=-4; z<=4; z++) for (let y=-4; y<=4; y++) {
+    register(16*x,16*y,16*z, !x && !z ? open : [open, 0, 0x3df4c, open][(x+2*y-z)&3]);
+  }
+  function compare(x, height=16) {
+    const p = {smartCull:true, cameraWorldX:x, cameraWorldY:1, cameraWorldZ:1,
+      viewDistance:2, sectionHeight:height, worldMinY:-64, worldMaxY:80};
+    for (const g of [before, after]) g.invalidate();
+    const visible = [...after.update(p)];
+    assert.deepEqual(visible, [...before.update(p)]);
+    for (const key of visible) assert.equal(after.getStep(key), before.getStep(key));
+    return visible;
+  }
+  assert.ok(compare(0).includes('0,64,0'));
+  for (const x of [-32, -0.01, 1, 16, 0]) compare(x);
+  for (const g of [before, after]) g.unregisterSection('0,16,0');
+  assert.ok(!compare(0).includes('0,16,0'));
+  register(0,16,0,0);
+  compare(0);
+  register(0,16,0,open);
+  compare(0, 32);
+  compare(0);
 });

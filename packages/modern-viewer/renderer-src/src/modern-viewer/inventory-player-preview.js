@@ -353,6 +353,49 @@ export class InventoryPlayerPreview {
     releaseInventoryMirror(this.mirror);
     this.mirror = null;
     this.framing = null;
+    this.warmup = null;
+  }
+
+  // Like three's compileAsync, but wait for *both* transparent passes, and
+  // poll only on this preview's visible frames. A skin can be replaced or
+  // disposed by the world while the driver is still linking the old program.
+  programsReady() {
+    const renderer = this.renderer;
+    if (!renderer.compile || !renderer.properties?.get) return true;
+    if (renderer.getContext?.().isContextLost?.()) { this.warmup = null; return false; }
+    const prior = this.warmup;
+    if (!prior || prior.materials.some(entry => !!entry.material.map !== entry.mapped)) {
+      const materials = [], programs = new Set();
+      const parallel = renderer.extensions?.has?.('KHR_parallel_shader_compile');
+      for (const material of renderer.compile(this.scene, this.camera)) {
+        materials.push({ material, mapped: !!material.map });
+        const props = renderer.properties.get(material);
+        if (props.programs) {
+          for (const program of props.programs.values()) programs.add(program);
+        } else if (props.currentProgram) programs.add(props.currentProgram);
+      }
+      this.warmup = { materials, programs, parallel };
+      if (!parallel) {
+        // Without KHR, isReady() always reports true. Give new variants a
+        // frame to link instead of immediately blocking on their first draw.
+        return false;
+      }
+    }
+    const { programs, parallel } = this.warmup;
+    if (!programs.size) return true;
+    // Three defers uniform/attribute discovery until first use. Even after
+    // linking, doing every material together can stall the *main* viewport.
+    const start = performance.now();
+    let budget = parallel ? 2 : 1;
+    for (const program of programs) {
+      if (parallel && program.isReady?.() === false) continue;
+      if (this.preparedPrograms?.has(program)) { programs.delete(program); continue; }
+      program.getUniforms?.();
+      (this.preparedPrograms ??= new WeakSet()).add(program);
+      programs.delete(program);
+      if (--budget === 0 || performance.now() - start >= 2) break;
+    }
+    return !programs.size;
   }
 
   setVisible(visible, timingRecord = this.timingRecord) {
@@ -472,8 +515,20 @@ export class InventoryPlayerPreview {
       this.camera.position.set(center.x, center.y + .10, center.z + 8);
       this.camera.lookAt(center);
       this.camera.updateProjectionMatrix();
-      this.renderer.setSize(width, height, false);
+      // WebGLRenderer.setSize rewrites the canvas backing buffer even when
+      // its dimensions are unchanged. Only resize on actual layout changes.
+      if (width !== this.drawWidth || height !== this.drawHeight) {
+        this.renderer.setSize(width, height, false);
+        this.drawWidth = width;
+        this.drawHeight = height;
+      }
       if (timing) { timing.poseBoundsLayoutMs = performance.now() - phaseAt; phaseAt = performance.now(); }
+      if (!this.programsReady()) {
+        if (timing) timing.cpuDrawMs = performance.now() - phaseAt;
+        if (this.host.dataset.previewState !== 'waiting') this.renderer.clear();
+        this.host.dataset.previewState = 'waiting';
+        return;
+      }
       this.renderer.render(this.scene, this.camera);
       if (timing) timing.cpuDrawMs = performance.now() - phaseAt;
       this.host.dataset.previewState = 'ready';

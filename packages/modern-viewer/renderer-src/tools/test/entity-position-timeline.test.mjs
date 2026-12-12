@@ -3,6 +3,44 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {EntityPositionTimeline} from '../../src/modern-viewer/entity-position-timeline.js';
 import {patchRendererMovement} from '../minecraft-viewer-movement-patch.mjs';
+for (const [mode, delay, options] of [
+  ['first-person', 80, { maxDelayMs:160, reserveMs:25 }],
+  ['third-person and dungeon follow', 150, {}],
+]) test(`${mode}: steady visual steps despite alternating 20 Hz packet delays`, t => {
+  for (const late of [20,35]) {
+    const track=new EntityPositionTimeline(delay, options);
+    let next=0, last, maxStep=0, squared=0, samples=0;
+    for (let frame=0; frame<590; frame++) {
+      const now=frame*1000/60;
+      while(next*50+(next%2)*late<=now) {
+        track.push({x:next*.2,y:64,z:0},next*50+(next%2)*late);
+        next++;
+      }
+      const x=track.sample(now).x;
+      assert.ok(x <= (next-1)*.2, 'never run past the latest delivered packet');
+      if(frame>60) {
+        const step=x-last;
+        assert.ok(step>0 && step<.08, `step=${step}`);
+        squared+=(step-4/60)**2;
+        maxStep=Math.max(maxStep,step);
+        samples++;
+      }
+      last=x;
+    }
+    const rms=Math.sqrt(squared/samples);
+    t.diagnostic(`+${late}ms: step RMS error ${rms.toFixed(5)} blocks, max step ${maxStep.toFixed(4)}`);
+    assert.ok(rms<.004, `step RMS error ${rms}`);
+    assert.equal(track.sample(11000).x,(next-1)*.2);
+  }
+});
+
+test('a late RAF sample cannot rewind frame time or replay the preceding packet interval',()=>{
+  const track=new EntityPositionTimeline();
+  for(let n=0;n<=4;n++)track.push({x:n*.2,y:64,z:0},50*n);
+  const p=track.sample(200).x;
+  assert.equal(track.sample(193).x,p);
+  assert.ok(Math.abs(track.sample(210).x-p-.04)<1e-9);
+});
 test('20Hz movement renders constant speed at 60Hz despite interleaved repeated snapshots',()=>{
   const c=new EntityPositionTimeline(),values=[];
   for(let t=0;t<=1000;t+=10) {
@@ -52,6 +90,8 @@ test('resuming ordinary motion after a long idle blends from the displayed root;
 test('the pinned renderer uses the buffer and retains passenger/deletion tween cancellation',()=>{
   const original=readFileSync(new URL('../../node_modules/minecraft-renderer/dist/minecraft-renderer.js',import.meta.url),'utf8');
   const patched=patchRendererMovement(original);assert.match(patched,/timeline\.sample/);
+  assert.ok(patched.includes('CortiRenderAtTime(this,t,_cortiRafAt)'));
+  assert.ok(patched.includes('timeline.sample(CortiRenderSampleTime(),'));
   assert.ok(patched.includes('if(e.delete){if(!i)return;i.userData._posTween?.stop()'));
   assert.throws(()=>patchRendererMovement(patched),/锚点/);
 });

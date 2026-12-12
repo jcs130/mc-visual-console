@@ -35,7 +35,7 @@ export class CameraDirector {
     this.controls.restThreshold = Infinity;
     this.controls.minDistance = .15; this.controls.maxDistance = 24;
     this.last = null; this.heading = 0; this.orbit = 0; this.safeDistance = null; this.shot = null;
-    this.direction = new THREE.Vector3(); this.lastPose = null;
+    this.direction = new THREE.Vector3(); this.aimPoint = new THREE.Vector3(); this.lastPose = null;
     this.tracking = null; this.travel = null; this.clearSince = null;
   }
   startShot(kind, now) {
@@ -53,19 +53,22 @@ export class CameraDirector {
     const dt = reset ? 1/60 : Math.max(.001,Math.min(.1,(now-previous.at)/1000));
     if (reset) {
       this.heading = Number.isFinite(target.yaw) ? target.yaw : 0; this.orbit = this.heading; this.safeDistance = null;
-      this.tracking={...pos};this.travel={...pos,at:now};this.clearSince=null;
+      this.tracking={...pos};this.travel={...pos};this.clearSince=null;
       // Stable framing for the lifetime of this target. Nametags follow the
       // animated head, but running, jumping or crouching must not pump zoom.
       this.height=number(target.height,.3,8,1.8);
     }
     else {
       const dx=pos.x-this.travel.x,dz=pos.z-this.travel.z;
-      // Measure sustained travel rather than tiny per-frame foot jitter.
-      if (Math.hypot(dx,dz) > .35) {
+      // A rolling baseline keeps turning through a sustained bend. Resetting
+      // every 300 ms would repeatedly put a moving target back in the dead zone.
+      if (Math.hypot(dx,dz) > .18) {
         const delta = angleDelta(Math.atan2(-dx,-dz),this.heading), maximum=settings.turnSpeed*dt;
         this.heading += Math.max(-maximum,Math.min(maximum,delta));
       }
-      if(now-this.travel.at>=300)this.travel={...pos,at:now};
+      const advance = -Math.expm1(-dt/.18);
+      this.travel.x += dx*advance;
+      this.travel.z += dz*advance;
       for(const axis of ['x','y','z']) {
         const delta=pos[axis]-this.tracking[axis],slack=axis==='y'?.18:.06;
         const desired=Math.sign(delta)*Math.max(0,Math.abs(delta)-slack);
@@ -84,7 +87,10 @@ export class CameraDirector {
     if (mode==='front') angle+=Math.PI;
     const height=this.height, focusHeight=height*.65, tracked=this.tracking;
     distance=Math.min(20,Math.max(distance,height*.65/Math.tan(settings.fov*Math.PI/360)));
-    this.camera.aspect=number(aspect,.25,4,16/9);
+    const ratio=number(aspect,.25,4,16/9);
+    if(this.camera.aspect!==ratio || this.camera.fov!==settings.fov) {
+      this.camera.fov=settings.fov;this.camera.aspect=ratio;this.camera.updateProjectionMatrix();
+    }
     // Shift camera AND aim together. A lateral camera aimed at the player
     // still puts the player in the centre, rather than a third-person frame.
     const side=mode==='shoulder'?distance*Math.tan(settings.fov*Math.PI/360)*this.camera.aspect*settings.framing:0;
@@ -94,7 +100,6 @@ export class CameraDirector {
       y:focusHeight+settings.height+(mode==='overhead'?distance*1.3:0),
       z:Math.cos(angle)*horizontal-Math.sin(angle)*side};
     this.controls.smoothTime=settings.smoothTime;
-    this.camera.fov=settings.fov;this.camera.aspect=number(aspect,.25,4,16/9);this.camera.updateProjectionMatrix();
     this.controls.normalizeRotations().setLookAt(offset.x,offset.y,offset.z,aim.x,aim.y,aim.z,!reset);
     this.controls.update(dt);
     const focus={x:tracked.x,y:tracked.y+focusHeight,z:tracked.z}, v=this.camera.position;
@@ -110,7 +115,7 @@ export class CameraDirector {
       if(now-this.clearSince>=250)this.safeDistance+=(allowed-this.safeDistance)*(1-Math.exp(-dt/Math.max(.65,settings.smoothTime)));
     } else this.clearSince=null;
     const p={x:focus.x+this.direction.x*this.safeDistance,y:focus.y+this.direction.y*this.safeDistance,z:focus.z+this.direction.z*this.safeDistance};
-    const aimPoint=this.controls.getTarget(new THREE.Vector3()),weight=requested>0?this.safeDistance/requested:0;
+    const aimPoint=this.controls.getTarget(this.aimPoint),weight=requested>0?this.safeDistance/requested:0;
     const viewFocus={x:tracked.x+aimPoint.x*weight,y:focus.y,z:tracked.z+aimPoint.z*weight};
     this.direction.set(p.x-viewFocus.x,p.y-viewFocus.y,p.z-viewFocus.z).normalize();
     const yaw=Math.atan2(this.direction.x,this.direction.z),pitch=-Math.asin(Math.max(-1,Math.min(1,this.direction.y)));

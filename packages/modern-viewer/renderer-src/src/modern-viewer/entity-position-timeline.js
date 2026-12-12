@@ -1,23 +1,41 @@
 /** A bounded visual-only snapshot buffer. Never predicts beyond a received
  * position. Repeated pose/equipment packets cannot restart the movement arc. */
 export class EntityPositionTimeline {
-  constructor(delayMs=150){
+  constructor(delayMs=150,{maxDelayMs=250,reserveMs=30}={}){
     this.minDelayMs=delayMs;this.delayMs=delayMs;this.samples=[];
+    this.maxDelayMs=maxDelayMs;this.reserveMs=reserveMs;
     this.arrivalGaps=[];this.playbackAt=null;this.frameAt=null;
   }
   push(position,now,{instant=false,from=position}={}) {
     const last=this.samples.at(-1);
     if(!['x','y','z'].every(k=>Number.isFinite(position[k])) || !Number.isFinite(now))return;
-    const gap=last?now-last.at:Infinity;
+    const gap=last?now-last.receivedAt:Infinity;
     if(gap<0)return;
     if(!instant && last && ['x','y','z'].every(k=>position[k]===last[k]))return;
-    if(gap>0 && gap<=500 && !instant) {
+    const reset=instant || !last || Math.hypot(position.x-last.x,position.y-last.y,position.z-last.z)>4;
+    let at=now;
+    if(reset || gap>Math.max(500,this.delayMs*3)){
+      this.arrivalGaps.length=0;
+      this.delayMs=this.minDelayMs;
+    }else if(gap>0 && gap<=500) {
       this.arrivalGaps.push(gap);
       if(this.arrivalGaps.length>24)this.arrivalGaps.shift();
       const sorted=[...this.arrivalGaps].sort((a,b)=>a-b);
-      this.delayMs=Math.max(this.minDelayMs,Math.min(250,sorted[Math.floor((sorted.length-1)*.9)]+30));
+      this.delayMs=Math.max(this.minDelayMs,Math.min(this.maxDelayMs,sorted[Math.floor((sorted.length-1)*.9)]+this.reserveMs));
+      // A jitter buffer alone still plays 80/20 ms arrivals as a sequence of
+      // slow/fast steps. Recover the observed tick cadence over several gaps.
+      // Only retime buffered snapshots; never predict a new position.
+      const gaps=this.arrivalGaps, span=Math.min(gaps.length,8);
+      if(span>=2){
+        let sum=0;
+        for(let i=gaps.length-span;i<gaps.length;i++)sum+=gaps[i];
+        const mean=sum/span;
+        const cadence=Math.abs(mean-50)<=10?50:Math.abs(mean-100)<=12?100:0;
+        const predicted=last.at+cadence;
+        if(cadence && Math.abs(now-predicted)<=48)at=predicted+(now-predicted)*.12;
+      }
     }
-    if(instant || !last || Math.hypot(position.x-last.x,position.y-last.y,position.z-last.z)>4) {
+    if(reset) {
       this.samples.length=0;
       this.samples.push({...(instant||last?position:from),at:now-this.delayMs});
       this.playbackAt=now-this.delayMs;this.frameAt=now;
@@ -29,13 +47,19 @@ export class EntityPositionTimeline {
       this.samples.push({...displayed,at:now-this.delayMs});
       this.playbackAt=now-this.delayMs;this.frameAt=now;
     }
-    if(this.samples.at(-1)?.at===now)this.samples.pop();
-    this.samples.push({x:position.x,y:position.y,z:position.z,at:now});
+    if(last && !reset && gap===0 && this.samples.at(-1)===last) {
+      at=last.at;
+      this.samples.pop();
+    }
+    this.samples.push({x:position.x,y:position.y,z:position.z,at:Math.max(at,this.samples.at(-1)?.at??at),receivedAt:now});
     if(this.samples.length>32)this.samples.splice(0,this.samples.length-32);
   }
   sample(now,out={}) {
     const rows=this.samples;
     if(!rows.length || !Number.isFinite(now))return null;
+    // A packet just before paint can have a later arrival time than that
+    // frame's RAF timestamp. Count this delta at most once.
+    now=Math.max(this.frameAt??now,now);
     const desired=now-this.delayMs;
     if(this.frameAt===null)this.playbackAt=desired;
     else {

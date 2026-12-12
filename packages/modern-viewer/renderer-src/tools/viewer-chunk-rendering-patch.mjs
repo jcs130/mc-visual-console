@@ -34,6 +34,40 @@ export function patchViewerChunkRendering(source) {
     'OCCLUSION_VERTICAL_CLAMP',
   );
 
+  // A camera/room traversal can visit thousands of sections from several seeds.
+  // Keep the six neighbour keys on the registered record. Never cache occupancy,
+  // connectivity or the result set: a remesh or unload must take effect at once.
+  out = replaceOnce(out,
+    'registerSection(e,t){this.sections.set(e,t),this.needsFullUpdate=!0}',
+    'registerSection(e,t){this.sections.set(e,{...t,origin:b5(e),neighbors:null}),this.needsFullUpdate=!0}',
+    'OCCLUSION_RECORD');
+  out = replaceOnce(out,
+    'function pu(n,e,t){let{x:r,y:i,z:s}=b5(n);switch(e)',
+    'function pu(n,e,t){let{x:r,y:i,z:s}=n;switch(e)',
+    'OCCLUSION_NEIGHBOR');
+  out = replaceOnce(out,
+    'for(this.initializeQueueForFullUpdate(e,r,t);r.length>0;){let i=r.shift(),s=i.sectionKey;if(!this.sections.has(s))continue;',
+    `this.initializeQueueForFullUpdate(e,r,t);
+     const eye=b5(e), span=t.viewDistance*16;
+     for(let head=0;head<r.length;head++){
+       let i=r[head],s=i.sectionKey;
+       const record=this.sections.get(s);
+       if(!record)continue;
+       if(!record.neighbors || record.height!==t.sectionHeight){
+         record.height=t.sectionHeight;
+         record.neighbors=p5.map(dir=>pu(record.origin,dir,record.height));
+       }`,
+    'OCCLUSION_QUEUE');
+  out = replaceOnce(out,
+    'let o=this.sections.get(s)?.visibilitySet??ti;for(let l of p5){let a=pu(s,l,t.sectionHeight);if(!this.sections.has(a)||!wl(e,a,t.viewDistance,t.sectionHeight)||i.hasDirection(ms(l)))continue;',
+    `let o=record.visibilitySet??ti;
+     for(let l of p5){
+       if(i.hasDirection(ms(l)))continue;
+       let a=record.neighbors[l];
+       const neighbor=this.sections.get(a);
+       if(!neighbor || Math.abs(neighbor.origin.x-eye.x)>span || Math.abs(neighbor.origin.z-eye.z)>span)continue;`,
+    'OCCLUSION_STEPS');
+
   // 3. Raise GlobalLegacyBuffer upload budget (5k -> 40k quads/frame) and
   // drain multiple pending dirty ranges in one frame.
   out = replaceOnce(

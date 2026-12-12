@@ -95,6 +95,8 @@ import { createRoomCutawayCap } from "./room-cutaway-cap.js";
 import { createObserverTransparency } from "./observer-transparency.js";
 import { installDungeonObserverControls } from "./dungeon-observer-controls.js";
 import { renderedEntityPosition, installRenderedCameraFollow } from "./rendered-camera-follow.js";
+import { renderSampleTime } from "./render-clock.js";
+import { OrbitDistanceFilter } from "./orbit-distance.js";
 import { installSelfAvatarCameraVisibility } from "./self-avatar-camera-visibility.js";
 import { installEntityRenderBounds } from "./entity-render-bounds.js";
 import { villagerIdentityConceptColors, NPC_NAMED_ROLE_LABELS, NPC_NAMED_DIALOGUE_LINES, NPC_NAMED_QUEST_TEMPLATES } from "./presets/qiandengji/npc-copy.js";
@@ -629,6 +631,8 @@ let playerModelApplySequence = 0;
 let orbitYaw = isDungeonView ? DUNGEON_CAMERA_YAW : 0;
 let orbitPitch = isDungeonView ? DUNGEON_CAMERA_PITCH : -0.22;
 let orbitInitialized = false;
+let observerFollowReady = false;
+const orbitFilter = new OrbitDistanceFilter();
 let orbitDistance = isDungeonView ? DUNGEON_DEFAULT_DISTANCE : 4;
 let orbitPanX = 0;
 let orbitPanY = 0;
@@ -1330,8 +1334,13 @@ async function initializeRenderer(version) {
     installOrbitControls();
     installDungeonCameraControls();
     installDungeonOcclusion();
-    if (usesWorldAvatar) installRenderedCameraFollow(globalThis.world, () => applyPosition(false, true),
-      () => focusedCharacterId ?? pendingAvatarState?.entity?.id);
+    if (usesWorldAvatar) {
+      installRenderedCameraFollow(globalThis.world, () => applyPosition(false, true),
+        () => focusedCharacterId ?? pendingAvatarState?.entity?.id);
+      observerFollowReady = true;
+    } else if (!isObsOverlay && typeof installCortiFirstPersonFollow === 'function') {
+      installCortiFirstPersonFollow(globalThis.world);
+    }
     if (dungeonRoomCoverCache) installCameraWater(globalThis.world, (x,y,z) => dungeonRoomCoverCache.blockAt(x,y,z), undefined,
       { observer: usesWorldAvatar, effects: !usesWorldAvatar });
     installNpcGameplay();
@@ -1498,10 +1507,16 @@ function applyPosition(instant = false, animatedFrame = false) {
       orbitDistance = isDungeonView ? DUNGEON_DEFAULT_DISTANCE : orbitDistance;
       orbitInitialized = true;
     }
-    const resolvedTarget = resolveObserverTargetPosition(true);
-    viewer.updateCamera(resolvedTarget?.position || pos, orbitYaw, orbitPitch, { instant: true });
-    applyOrbitCameraOffset();
-    scheduleDungeonOcclusionCheck();
+    // A packet still streams chunks and HUD state below. Only the draw owns
+    // the displayed pose, except for startup, teleports and operator input.
+    if (animatedFrame || instant || !observerFollowReady || latestPosition.teleport || isGodView) {
+      const resolvedTarget = resolveObserverTargetPosition(true);
+      if (!(isFreeOrbitView && applyDirectedCamera(resolvedTarget))) {
+        viewer.updateCamera(resolvedTarget?.position || pos, orbitYaw, orbitPitch, { instant: true });
+        applyOrbitCameraOffset();
+      }
+      scheduleDungeonOcclusionCheck();
+    }
   } else {
     viewer.updateCamera(
       pos,
@@ -5791,13 +5806,15 @@ function postToDashboard(message) {
 function applyOrbitCameraOffset() {
   if (!usesWorldAvatar) return;
   if (isGodView && godViewController?.applyFrame?.()) return;
-  if (isFreeOrbitView && applyDirectedCamera()) return;
   const camera = globalThis.world?.camera;
   if (!camera?.position) return;
   if(isFreeOrbitView)setObserverFov(isPhotoView ? thirdPersonFov : 75);
-  camera.position.set(orbitPanX, orbitPanY, orbitDistance);
-  camera.updateMatrixWorld(true);
   const world=globalThis.world, anchor=world.cameraWorldPos;
+  const now=renderSampleTime();
+  const distanceToShow = !isPhotoView && !isGodView && anchor
+    ? orbitFilter.sample(orbitDistance, now, anchor, focusedCharacterId)
+    : orbitDistance;
+  camera.position.set(orbitPanX, orbitPanY, distanceToShow);
   if (isFreeOrbitView && anchor && world.sceneOrigin) {
     const local=camera.getWorldPosition(manualCameraWorldPosition);
     const offset=manualCameraDirection.set(world.sceneOrigin.toWorldX(local.x)-anchor.x,
@@ -5809,11 +5826,10 @@ function applyOrbitCameraOffset() {
         isSolid:(x,y,z)=>world.cameraCollisionBlockCache?.isSolidBlock(x,y,z)===true,
         columnKnown:(x,z)=>dungeonRoomCoverCache?.columns.has(`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`)===true,
       });
-      camera.position.multiplyScalar(allowed/distance);
+      // Never smooth through a wall. Only soften the pull-back after it clears.
+      const safe = isPhotoView ? allowed : orbitFilter.limit(allowed, distance);
+      camera.position.multiplyScalar(safe/distance);
     }
-  } else if (!isFreeOrbitView) {
-    // Dungeon cutaway owns its camera distance and visibility rules.
-    camera.position.set(orbitPanX,orbitPanY,orbitDistance);
   }
   camera.updateMatrixWorld?.();
 }
@@ -5826,9 +5842,9 @@ function useManualOrbitCamera() {
   }
 }
 
-function applyDirectedCamera() {
+function applyDirectedCamera(resolved = resolveObserverTargetPosition(true)) {
   if (!cameraDirector || cameraSettings.mode === 'manual' && !cameraDirector.shot) return false;
-  const world = globalThis.world, resolved = resolveObserverTargetPosition(true), entity = resolved?.entity || pendingAvatarState?.entity;
+  const world = globalThis.world, entity = resolved?.entity || pendingAvatarState?.entity;
   if (!world?.cameraWorldPos || !resolved) return false;
   const eye = viewer.playerState.reactive.eyeHeight ?? 1.62;
   // The director owns its world-space tracking filter. Camera output and an
@@ -5836,7 +5852,7 @@ function applyDirectedCamera() {
   const anchor = resolved.position;
   const modelHeight = entity?.height ?? 1.8;
   const pose = cameraDirector.update({ key: String(focusedCharacterId ?? pendingAvatarState?.entity?.uuid ?? 'self'), position: anchor,
-    yaw: entity?.yaw ?? latestPosition.yaw, height: modelHeight }, cameraSettings, performance.now(), {
+    yaw: entity?.yaw ?? latestPosition.yaw, height: modelHeight }, cameraSettings, renderSampleTime(), {
     aspect: world.camera.aspect,
     isSolid: (x,y,z) => world.cameraCollisionBlockCache?.isSolidBlock(x,y,z) === true,
     columnKnown: (x,z) => dungeonRoomCoverCache?.columns.has(`${Math.floor(x/16)*16},${Math.floor(z/16)*16}`) === true,
@@ -5849,7 +5865,6 @@ function applyDirectedCamera() {
   world.camera.updateMatrixWorld(true);
   orbitYaw=pose.yaw;orbitPitch=pose.pitch;
   cameraSettingsUi?.status(`${pose.shot ? '展示镜头' : '自动运镜'} · 距离 ${pose.distance.toFixed(1)} 格${pose.occluded ? ' · 避障缩近' : ''}`);
-  if (!document.hidden && typeof scheduleCortiCameraFrame === 'function') scheduleCortiCameraFrame();
   return true;
 }
 

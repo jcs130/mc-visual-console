@@ -4,6 +4,9 @@ import { Vector3 } from 'three';
 import { RoomFloorMask } from '../../src/modern-viewer/room-floor-mask.js';
 import { createCutawayUniforms, cutawayMask, setRoomFloorMask } from '../../src/modern-viewer/room-visibility.js';
 import { inUpperCutawayRegion } from '../../src/modern-viewer/self-avatar-camera-visibility.js';
+import { RoomCoverCache } from '../../src/modern-viewer/room-cover-cache.js';
+import Chunks from 'prismarine-chunk';
+import MinecraftData from 'minecraft-data';
 
 const avatar = { x: 0.3, y: 64.3, z: 0.3 };
 test('tower walls bound the connected floor, including its roof and one wall cell', () => {
@@ -118,4 +121,26 @@ test('unsupported or unloaded space never seeds a reveal; temporary jumps keep t
   const jump=room.update({...avatar,y:65.4},16);
   assert.equal(jump.floorYAt(avatar),64);assert.equal(jump.data,bytes,'scratch allocation reused while moving');
   assert.equal(room.update({...avatar,y:80},16).openCells,0,'no imaginary floor while flying');
+});
+
+test('local floor revision includes wall thickness and floor support, while ignoring distant terrain', () => {
+  const version = '1.21.1';
+  const {stone,air} = MinecraftData(version).blocksByName;
+  const cache = new RoomCoverCache(version);
+  const Chunk = Chunks(version);
+  cache.ingestColumn(0,0,new Chunk().toJson());
+  const room = new RoomFloorMask(cache);
+  const center = {x:0, y:64, z:0};
+  cache.setBlockStateId(0,63,0,stone.defaultState);
+  cache.setBlockStateId(1,65,0,stone.defaultState);
+  cache.setBlockStateId(2,65,0,stone.defaultState);
+  const first = room.update(center,1);
+  assert.equal(first.contains({x:1,z:0}),true);
+  cache.setBlockStateId(10,65,0,stone.defaultState);
+  cache.setBlockStateId(0,95,0,stone.defaultState);
+  assert.equal(room.update(center,1),first);
+  cache.setBlockStateId(3,65,0,stone.defaultState);
+  assert.equal(room.update(center,1).contains({x:1,z:0}),false);
+  cache.setBlockStateId(0,63,0,air.defaultState);
+  assert.equal(room.update(center,1).openCells,0);
 });

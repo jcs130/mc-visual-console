@@ -72,3 +72,38 @@ test('entity culling requires opaque full cubes, never glass, leaves, partial sh
   }
   assert.equal(cache.isOpaqueFullBlock(32,63,32),false);
 });
+
+test('room-local changes include negative chunk edges, replacements, cache misses and history overflow', () => {
+  const cache = new RoomCoverCache(version);
+  const chunk = new Chunk();
+  chunk.setBlockStateId({ x:15, y:-9, z:15 }, state('stone'));
+  const changed = rev => cache.changedSince(rev, 0, 0, 1, -9, -9);
+  assert.equal(cache.opaqueStateId(-1,-9,-1),null);
+  const start = cache.revision;
+  cache.ingestColumn(-16,-16,chunk.toJson());
+  assert.equal(changed(start),true);
+  assert.equal(cache.opaqueStateId(-1,-9,-1),state('stone'));
+  const loaded = cache.revision;
+  cache.ingestColumn(16,0,chunk.toJson());
+  cache.setBlockStateId(-1,-8,-1,state('stone'));
+  cache.setBlockStateId(-2,-9,-1,state('stone'));
+  assert.equal(changed(loaded),false);
+  cache.setBlockStateId(-1,-9,-1,state('glass'));
+  assert.equal(changed(loaded),true);
+  assert.equal(cache.opaqueStateId(-1,-9,-1),null);
+  const edited = cache.revision;
+  cache.ingestColumn(-16,-16,chunk.toJson());
+  assert.equal(changed(edited),true);
+  assert.equal(cache.opaqueStateId(-1,-9,-1),state('stone'));
+  const replaced = cache.revision;
+  cache.removeColumn(-16,-16);
+  assert.equal(changed(replaced),true);
+  assert.equal(cache.opaqueStateId(-1,-9,-1),null);
+  const removed = cache.revision;
+  for (let i = 0; i < 65; i++) cache.setBlockStateId(17,-9,0,state('stone'));
+  assert.equal(changed(removed),true,'a burst forces a fresh scan');
+  const beforeClear = cache.revision;
+  cache.clear();
+  assert.equal(changed(beforeClear),true);
+  assert.equal(cache.isSolidBlock(17,-9,0),false);
+});

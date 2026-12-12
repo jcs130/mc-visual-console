@@ -227,6 +227,8 @@ const adaptedClient = clientSource
     '    enhanceRendererQuality();\n    cortiInitializeBiomeStyle();\n    cortiInitializeDroppedItems();\n    cortiInitializeWeaponMotion();\n    cortiInitializeShield();')
   .replace('  const { pos, yaw, pitch } = latestPosition;\n  if (usesWorldAvatar) {',
     '  const cameraPose = usesWorldAvatar ? { ...latestPosition, settled: true } : cortiCameraPose(latestPosition, instant);\n  const { pos, yaw, pitch } = cameraPose;\n  if (!cameraPose.settled) scheduleCortiCameraFrame();\n  if (usesWorldAvatar) {')
+  .replace('  } else {\n    viewer.updateCamera(\n      pos,',
+    '  } else if (!cameraPose.defer) {\n    viewer.updateCamera(\n      pos,')
   .replace('      { instant },\n    );', '      { instant: true },\n    );')
   .replace('    pendingPlayerEntity = { ...pendingPlayerEntity, pos, position: pos, yaw, pitch };',
     '    pendingPlayerEntity = { ...pendingPlayerEntity, pos: latestPosition.pos, position: latestPosition.pos, yaw: latestPosition.yaw, pitch: latestPosition.pitch };')
@@ -244,6 +246,7 @@ if (changedClient === clientSource || !changedClient.includes(`String(version ||
     || !changedClient.includes('state.usingHeldItem === undefined && cortiRangedUse?.phase === "draw"')
     || !clientSource.includes('  applyAvatarState();\n  renderInventoryHud();\n  renderMotionHud();')
     || !changedClient.includes('cortiCameraPose(latestPosition, instant);')
+    || !changedClient.includes('else if (!cameraPose.defer)')
     || !changedClient.includes('viewer.updateCamera(resolvedTarget?.position || pos, orbitYaw, orbitPitch, { instant: true });')
     || !changedClient.includes('teleport: data?.teleport === true,')
     || !changedClient.includes('socket.on("viewerReset"')

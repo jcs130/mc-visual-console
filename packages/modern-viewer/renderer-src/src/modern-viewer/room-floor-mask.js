@@ -3,6 +3,7 @@ import { MAX_ROOM_RADIUS } from "./room-visibility.js";
 const extent = Math.ceil(MAX_ROOM_RADIUS) + 1;
 const width = extent * 2 + 1;
 const neighbors = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+const stepOffsets = [0, 1, -1, -2];
 const maxFloorRise = 6;
 
 // Follow supported, two-block-high air space, including steps in a cave.
@@ -24,8 +25,12 @@ export class RoomFloorMask {
   update(avatar, radius) {
     const x = Math.floor(avatar.x), y = Math.floor(avatar.y), z = Math.floor(avatar.z);
     const reach = Math.min(extent - 1, Math.ceil(radius));
-    const signature = `${x},${y},${z},${reach},${this.cache.revision}`;
-    if (signature === this.signature) return this.current;
+    const signature = `${x},${y},${z},${reach}`;
+    // Include support, headroom and both voxels used to test a wall's depth.
+    const changed = this.cache.changedSince?.(this.revision, x, z, reach + 2,
+      y - maxFloorRise - 1, y + maxFloorRise + this.clearance - 1) ?? this.cache.revision !== this.revision;
+    this.revision = this.cache.revision;
+    if (signature === this.signature && !changed) return this.current;
     const startedAt = performance.now();
     const origin = { x: x - extent, z: z - extent };
     const data = this.data, visited = this.visited, queue = this.queue;
@@ -57,14 +62,16 @@ export class RoomFloorMask {
       const current = queue[read++];
       const cx = current % width, cz = Math.floor(current / width);
       const currentY = y + data[current * 2 + 1] - 128;
-      for (const [dx, dz] of neighbors) {
+      for (let direction = 0; direction < neighbors.length; direction++) {
+        const dx = neighbors[direction][0], dz = neighbors[direction][1];
         const nx = cx + dx, nz = cz + dz;
         if ((nx - extent) ** 2 + (nz - extent) ** 2 > reach * reach) continue;
         const index = nx + nz * width;
         if (visited[index]) continue;
         const wx = origin.x + nx, wz = origin.z + nz;
         let floorY = null;
-        for (const candidate of [currentY, currentY + 1, currentY - 1, currentY - 2]) {
+        for (let step = 0; step < stepOffsets.length; step++) {
+          const candidate = currentY + stepOffsets[step];
           if (Math.abs(candidate - y) > maxFloorRise) continue;
           if (openFloor(wx,candidate,wz)) {
             floorY = candidate;

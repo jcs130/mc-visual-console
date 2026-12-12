@@ -290,9 +290,89 @@ function browserHarness(source = avatar(), options = {}) {
     frames.clear();
     for (const fn of entries) fn(now);
   };
-  return { preview, frames, document, listeners, hosts, tick,
+  return { preview, renderer, frames, document, listeners, hosts, tick,
     get renders() { return renders; }, get disposed() { return disposed; }, get contexts() { return contexts; } };
 }
+
+test('preview defers the first draw until both passes link, avoids resizing and rechecks late texture variants', () => {
+  const source = avatar(), h = browserHarness(source);
+  const material = source.getObjectByName('custom_item_right').material;
+  let linked = false, compiles = 0, sizes = 0, polls = 0;
+  const front = { isReady: () => true };
+  const back = { isReady: () => { polls++; return linked; } };
+  Object.assign(h.renderer, {
+    extensions: { has: name => name === 'KHR_parallel_shader_compile' },
+    properties: { get: () => ({ currentProgram: front, programs: new Map([['front', front], ['back', back]]) }) },
+    compile() { compiles++; return new Set([material]); },
+    setSize() { sizes++; },
+  });
+  const host = h.hosts();
+  h.preview.attach(host);
+  h.tick(0); h.tick(40);
+  assert.equal(h.renders, 0);
+  assert.equal(host.dataset.previewState, 'waiting');
+  linked = true;
+  h.tick(80); h.tick(120);
+  assert.equal(h.renders, 2);
+  assert.equal(host.dataset.previewState, 'ready');
+  assert.equal(compiles, 1);
+  assert.equal(polls, 3, 'linked programs no longer polled');
+  assert.equal(sizes, 1);
+  host.clientWidth += 8; h.tick(160);
+  assert.equal(sizes, 2);
+  linked = false;
+  material.map = new THREE.Texture(); h.tick(200);
+  assert.equal(compiles, 2);
+  assert.equal(h.renders, 3);
+  assert.equal(host.dataset.previewState, 'waiting');
+  h.preview.setVisible(false);
+  linked = true;
+  h.tick(240);
+  assert.equal(h.frames.size, 0);
+  assert.equal(h.renders, 3);
+  assert.equal(h.preview.warmup, null);
+  h.preview.attach(host); h.tick(280);
+  assert.equal(h.renders, 4);
+  h.preview.dispose();
+});
+
+test('cold preview spreads first-use uniform discovery across frames and discards closed work', () => {
+  const source = avatar(), h = browserHarness(source), warmed = [];
+  const material = source.getObjectByName('custom_item_right').material;
+  const programs = new Map([1,2,3,4].map(id => [id, { getUniforms() { warmed.push(id); } }]));
+  Object.assign(h.renderer, {
+    extensions: { has: () => false }, properties: { get: () => ({ programs }) },
+    compile: () => new Set([material]),
+  });
+  const host = h.hosts();
+  h.preview.attach(host);
+  h.tick(0); h.tick(40); h.tick(80);
+  assert.deepEqual(warmed, [1,2]);
+  assert.equal(h.renders, 0);
+  h.preview.setVisible(false);
+  h.tick(120);
+  assert.deepEqual(warmed, [1,2]);
+  h.preview.attach(host);
+  h.tick(160); h.tick(200); h.tick(240);
+  assert.deepEqual(warmed, [1,2,3,4]);
+  assert.equal(host.dataset.previewState, 'ready');
+  h.preview.dispose();
+});
+
+test('unsupported parallel compile yields a preview frame without losing the inventory model', () => {
+  const h = browserHarness();
+  Object.assign(h.renderer, {
+    extensions: { has: () => false }, properties: { get: () => ({}) },
+    compile: () => new Set(),
+  });
+  const host = h.hosts();
+  h.preview.attach(host); h.tick(0);
+  assert.equal(h.renders, 0);
+  h.tick(40); h.tick(80);
+  assert.equal(h.renders, 2);
+  assert.equal(host.dataset.previewState, 'ready');
+  h.preview.dispose();
+});
 
 test('visible preview renders at most 30 fps, reuses one context and stops fully when closed', () => {
   const h = browserHarness();
