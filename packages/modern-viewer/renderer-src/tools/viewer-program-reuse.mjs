@@ -8,6 +8,22 @@ export function patchViewerProgramReuse(source) {
     if (source.split(needle).length !== 2) throw Error('Three.js WebGL program lifecycle changed: ' + needle);
     source = source.replace(needle, () => replacement);
   };
+  // r184 basic.glsl has no lighting/shadow consumer. Three still includes
+  // light counts in its key, recompiling e.g. signs and chunk placeholders
+  // under each rig. Only normalize the stock builtin, never patched terrain,
+  // depth passes, custom hooks, subclasses or materials that receive light.
+  replaceOnce('return parameters;', `
+    if (renderer.keepViewerPrograms && shaderID === 'basic'
+        && material.constructor === MeshBasicMaterial && !material.defines
+        && material.onBeforeCompile === MeshBasicMaterial.prototype.onBeforeCompile
+        && material.customProgramCacheKey === MeshBasicMaterial.prototype.customProgramCacheKey) {
+      parameters.numDirLights = parameters.numPointLights = parameters.numSpotLights = 0;
+      parameters.numSpotLightMaps = parameters.numRectAreaLights = parameters.numHemiLights = 0;
+      parameters.numDirLightShadows = parameters.numPointLightShadows = parameters.numSpotLightShadows = 0;
+      parameters.numSpotLightShadowsWithMaps = parameters.numLightProbes = parameters.numLightProbeGrids = 0;
+      parameters.shadowMapEnabled = false;
+    }
+    return parameters;`);
   replaceOnce('const programsMap = new Map();', `
     const programsMap = new Map();
     const recentViewerPrograms = new Map();
@@ -25,7 +41,9 @@ export function patchViewerProgramReuse(source) {
     if (renderer.keepViewerPrograms && !viewerCacheDisposed) {
       bindingStates.releaseStatesOfProgram(program);
       recentViewerPrograms.set(program.cacheKey, program);
-      if (recentViewerPrograms.size > 16) {
+      // One light switch can release ~15 variants, plus the pending-chunk
+      // and entity passes. Keep two adjacent rigs and a small turnover margin.
+      if (recentViewerPrograms.size > 40) {
         const oldest = recentViewerPrograms.keys().next().value;
         recentViewerPrograms.get(oldest).destroy();
         recentViewerPrograms.delete(oldest);

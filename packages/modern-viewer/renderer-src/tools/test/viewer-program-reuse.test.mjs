@@ -4,8 +4,30 @@ import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {patchViewerProgramReuse} from '../viewer-program-reuse.mjs';
+import {MeshBasicMaterial, MeshLambertMaterial, ShaderLib} from 'three';
 
 const upstream = readFileSync(join(dirname(createRequire(import.meta.url).resolve('three')), 'three.module.js'), 'utf8');
+test('stock unlit meshes share lighting variants without dropping fog, map or skinning keys or affecting custom shaders',()=>{
+  for(const s of [ShaderLib.basic.vertexShader,ShaderLib.basic.fragmentShader]){
+    assert.doesNotMatch(s,/#include <(?:lights|shadowmap)|NUM_(?:DIR|SPOT|POINT|HEMI)/);
+  }
+  const source=patchViewerProgramReuse(upstream);
+  const start=source.indexOf("if (renderer.keepViewerPrograms && shaderID === 'basic'");
+  assert.ok(start>0);
+  const normalize=Function('MeshBasicMaterial','material','renderer','shaderID','parameters',
+    source.slice(start,source.indexOf('return parameters;',start)+18));
+  const get=(m,enabled=true,id='basic')=>normalize(MeshBasicMaterial,m,{keepViewerPrograms:enabled},id,
+    {numDirLights:2,numHemiLights:1,shadowMapEnabled:true,fog:true,map:true,skinning:true});
+  const standard=new MeshBasicMaterial();
+  const flat=get(standard);
+  assert.deepEqual([flat.numDirLights,flat.numHemiLights,flat.shadowMapEnabled],[0,0,false]);
+  assert.ok(flat.fog&&flat.map&&flat.skinning);
+  class Custom extends MeshBasicMaterial {}
+  const custom=new MeshBasicMaterial();custom.onBeforeCompile=()=>{};
+  for(const p of [get(new Custom()),get(new MeshLambertMaterial(),true,'lambert'),get(custom),get(standard,false)]){
+    assert.equal(p.numDirLights,2);assert.equal(p.shadowMapEnabled,true);
+  }
+});
 function cache(enabled) {
   const source = patchViewerProgramReuse(upstream);
   const body = source.slice(source.indexOf('function acquireProgram( parameters, cacheKey )'),source.indexOf('return {',source.indexOf('_customShaders.dispose();')));
@@ -36,7 +58,9 @@ test('reuse honours live references and exact shader keys, releases VAOs and res
 });
 test('bounded eviction, no retention for previews, build fails on drift',()=>{
   const a=cache(true), p=a.acquire('0');a.release(p);
-  for(let i=1;i<=16;i++)a.release(a.acquire(String(i)));
+  for(let i=1;i<40;i++)a.release(a.acquire(String(i)));
+  assert.equal(p.disposals,0);
+  a.release(a.acquire('40'));
   assert.equal(p.disposals,1);assert.notEqual(a.acquire('0'),p);
   const b=cache(false), q=b.acquire('q');b.release(q);
   assert.equal(q.disposals,1);assert.notEqual(b.acquire('q'),q);

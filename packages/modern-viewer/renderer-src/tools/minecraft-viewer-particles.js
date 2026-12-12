@@ -9,10 +9,28 @@ let cortiParticleOpacity = null;
 let cortiParticleLastAt = performance.now();
 let cortiParticleEnabled = true;
 let cortiParticleFrame = null;
+// Three assigns fresh shader IDs when the last custom material is disposed.
+// Keep only one dormant material across adjacent bursts. No scene, meshes,
+// particles, buffers or render callbacks are retained while idle.
+let cortiBurstMaterial = null;
+let cortiBurstExpiry = null;
 
-function cortiDisposeParticleScene() {
+function cortiReleaseBurstMaterial() {
+  if (cortiBurstExpiry !== null) clearTimeout(cortiBurstExpiry);
+  cortiBurstExpiry = null;
+  cortiBurstMaterial?.dispose();
+  cortiBurstMaterial = null;
+}
+
+function cortiDisposeParticleScene(keepMaterial = false) {
   cortiParticleCloud?.parent?.remove(cortiParticleCloud);
-  cortiParticleCloud?.geometry?.dispose(); cortiParticleCloud?.material?.dispose();
+  cortiParticleCloud?.geometry?.dispose();
+  if (keepMaterial && cortiBurstMaterial && typeof setTimeout === 'function') {
+    const token = setTimeout(() => {
+      if (token === cortiBurstExpiry) cortiReleaseBurstMaterial();
+    }, 12000);
+    cortiBurstExpiry = token;
+  } else cortiReleaseBurstMaterial();
   for (const ring of cortiVisualRings) {
     ring.mesh.parent?.remove(ring.mesh); ring.mesh.geometry.dispose(); ring.mesh.material.dispose();
   }
@@ -52,15 +70,9 @@ function cortiEnsureParticleScene() {
   const scene = globalThis.world?.scene;
   if (!three || !scene) return false;
   if (cortiParticleScene === scene && cortiParticleCloud) return true;
-  cortiParticleCloud?.parent?.remove(cortiParticleCloud);
-  cortiParticleCloud?.geometry?.dispose();
-  cortiParticleCloud?.material?.dispose();
-  for (const ring of cortiVisualRings) {
-    ring.mesh.parent?.remove(ring.mesh);
-    ring.mesh.geometry.dispose(); ring.mesh.material.dispose();
-  }
-  cortiVisualRings.length = 0;
-  cortiVisualParticles.length = 0;
+  if (cortiParticleCloud) cortiDisposeParticleScene();
+  if (cortiBurstExpiry !== null) clearTimeout(cortiBurstExpiry);
+  cortiBurstExpiry = null;
   cortiParticlePositions = new Float32Array(480 * 3);
   cortiParticleColors = new Float32Array(480 * 3);
   cortiParticleOpacity = new Float32Array(480);
@@ -69,7 +81,7 @@ function cortiEnsureParticleScene() {
   geometry.setAttribute('color', new three.BufferAttribute(cortiParticleColors, 3));
   geometry.setAttribute('opacity', new three.BufferAttribute(cortiParticleOpacity, 1));
   geometry.setDrawRange(0, 0);
-  const material = new three.ShaderMaterial({
+  const material = cortiBurstMaterial ??= new three.ShaderMaterial({
     vertexColors: true, transparent: true, depthWrite: false, blending: three.AdditiveBlending,
     vertexShader: `#include <common>
       #include <logdepthbuf_pars_vertex>
@@ -93,11 +105,11 @@ function cortiEnsureParticleScene() {
 }
 
 function cortiSpawnParticleBurst(event) {
-  if (!cortiEnsureParticleScene()) return;
   const focus = pendingAvatarState?.entity?.pos || latestPosition?.pos;
   const pos = event.position;
   if (!pos || ![pos.x, pos.y, pos.z].every(Number.isFinite) ||
       focus && Math.hypot(pos.x - focus.x, pos.y - focus.y, pos.z - focus.z) > 80) return;
+  if (!cortiEnsureParticleScene()) return;
   const name = String(event.name || event.kind || 'neutral');
   const color = cortiParticleColor(name, event.color);
   const count = Math.min(48, Math.max(1, Number(event.count) || 1));
@@ -179,7 +191,7 @@ function cortiAnimateServerParticles(now) {
     }
   }
   if (cortiVisualParticles.length || cortiVisualRings.length) cortiEnsureParticleFrame();
-  else cortiDisposeParticleScene();
+  else cortiDisposeParticleScene(true);
 }
 
 if (typeof socket !== 'undefined') socket.on('presentationEvent', event => {
