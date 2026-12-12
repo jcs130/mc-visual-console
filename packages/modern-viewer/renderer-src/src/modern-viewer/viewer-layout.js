@@ -3,7 +3,8 @@ import { installViewerFullscreen } from './viewer-fullscreen.js';
 import { chunkDiagnosticsEnabled, setChunkDiagnosticsPreference } from './load-status.js';
 
 const KEY = 'minecraft.viewer.layout.v1';
-const COMPONENTS = OBS_COMPONENTS.filter(row => !['hands', 'inventoryButton'].includes(row.id));
+const COMPONENTS = [...OBS_COMPONENTS.filter(row => !['hands', 'inventoryButton'].includes(row.id)),
+  {id: 'blueprint', label: '建筑蓝图', selector: '#viewer-blueprint'}];
 const DEFAULT_HIDDEN = new Set(['agentRoute', 'scoreboard', 'serverInfo']);
 export function normalizeViewerLayout(value) {
   const source = value?.version === 1 ? value : {};
@@ -112,7 +113,7 @@ export function installViewerLayout({document, window, photo = false, overlay = 
     // Re-append the persistent controls after late-created chat/camera modules.
     if (tools.lastElementChild !== settings) { tools.append(clean, settings); }
     // Transient messages keep their own viewport anchor and do not reflow the rails.
-    dock(['corti-minimap', 'native-terrain-map', 'corti-scoreboard', 'corti-effects', 'agent-decisions', 'corti-content-status', 'corti-held-map'], left);
+    dock(['corti-minimap', 'native-terrain-map', 'viewer-blueprint', 'corti-scoreboard', 'corti-effects', 'agent-decisions', 'corti-content-status', 'corti-held-map'], left);
     // Host 服务器读数 (#corti-server-stats) leads the right rail so 思考与工具 stacks below it, never over it.
     dock(rightPanels, right);
     measureToolbar();

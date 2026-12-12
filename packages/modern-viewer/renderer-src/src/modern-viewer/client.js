@@ -11,6 +11,7 @@ import { blockModelDiagnostics } from "./block-model-diagnostics.js";
 import { captureOverview } from "./overview-capture.js";
 import { captureSubmap, createSubmapSession } from "./submap-capture.js";
 import { captureGodView } from "./godview-capture.js";
+import { installBlueprintPanel } from "./blueprint-panel.js";
 import { installGodViewController } from "./godview-controller.js";
 import { installSceneMinimap, dimensionLabel } from "./scene-minimap.js";
 import { SightGrid } from "./perception-view.js";
@@ -824,6 +825,7 @@ const socket = io({
   reconnectionDelayMax: 3_000,
   transports: ["websocket", "polling"],
 });
+if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout);
 const showAgentVlm = queryValue("agentVlm") === "1";
 const hideAgentVlm = queryValue("agentVlm") === "0";
 installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
