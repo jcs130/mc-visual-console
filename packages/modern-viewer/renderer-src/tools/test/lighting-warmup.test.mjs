@@ -1,0 +1,107 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Mesh, Scene, PerspectiveCamera, MeshLambertMaterial, MeshBasicMaterial, BoxGeometry, ShaderMaterial, Texture } from 'three';
+import { createLightingWarmup } from '../../src/modern-viewer/lighting-warmup.js';
+
+const off = { style:'native', shadows:false }, on = { style:'cinematic', shadows:true };
+function setup() {
+  const scene = new Scene(), camera = new PerspectiveCamera();
+  const mesh = new Mesh(new BoxGeometry(), new MeshLambertMaterial());
+  const second = new Mesh(mesh.geometry, mesh.material);
+  mesh.castShadow = true;
+  scene.add(mesh, second);
+  const state = { supported:true, lost:false, time:0, compiled:0, cleaned:0, ready:false, reads:0, applied:0 };
+  const cachedProgram = {}, properties = new WeakMap();
+  properties.set(mesh.material, {currentProgram: cachedProgram});
+  const lights = { fill:{visible:false}, rim:{visible:false} }, sun = {castShadow:false};
+  const renderer = { shadowMap:{enabled:false}, keepViewerPrograms:true,
+    properties, extensions:{has:()=>state.supported}, getContext:()=>({isContextLost:()=>state.lost}), getRenderTarget:()=>null,
+    compile(object,cam,target) {
+      assert.equal(cam,camera); assert.equal(target,scene);
+      assert.equal(lights.fill.visible,true);
+      assert.equal(sun.castShadow,true);
+      assert.equal(this.shadowMap.enabled,true);
+      assert.notEqual(object.material,mesh.material);
+      assert.equal(object.geometry,mesh.geometry);
+      object.material.addEventListener('dispose',()=>state.cleaned++);
+      state.compiled++;
+      if(state.fail) throw Error('driver failure');
+      const programs = new Map();
+      for (const side of [1,2]) programs.set(side, {isReady:()=>state.ready,getUniforms:()=>{
+        assert.ok(state.ready); state.reads++;
+      }});
+      properties.set(object.material,{programs});
+    }
+  };
+  const frames = new Set();
+  const api = createLightingWarmup({scene,camera,renderer,directionalLight:sun},lights,()=>state.applied++, {
+    frame(fn){frames.add(fn);return fn}, cancel(fn){frames.delete(fn)},clock:()=>state.time,
+  });
+  const tick = () => {
+    const work = [...frames]; frames.clear(); work.forEach(fn=>fn());
+    assert.equal(lights.fill.visible,false); assert.equal(sun.castShadow,false);
+    assert.equal(renderer.shadowMap.enabled,false); assert.equal(mesh.parent,scene);
+    assert.ok(mesh.material instanceof MeshLambertMaterial);
+  };
+  api.select(off);
+  return {api,state,tick,scene,renderer};
+}
+test('terrain primes patched normal and transparent variants once, without copying textures or mutating uniforms',()=>{
+  const {api,state,tick,scene,renderer}=setup();
+  const atlas=new Texture();
+  atlas.clone=()=>assert.fail('must not clone the atlas');
+  const terrain=new ShaderMaterial({uniforms:{atlas:{value:atlas}}});
+  const manager={globalBlockBuffer:{mesh:new Mesh(new BoxGeometry(),terrain)}};
+  api.terrain(manager);
+  assert.equal(api.pending,false);
+  const variants=[];
+  terrain.userData.lanternVisibilityVersion=1;
+  renderer.compile=proxy=>{
+    const m=proxy.material;
+    assert.notEqual(m,terrain);
+    assert.equal(m.uniforms.atlas.value,atlas);
+    variants.push([m.transparent, m.uniforms.u_lanternTransparencyPass?.value]);
+    renderer.properties.set(m,{programs:new Map()});
+  };
+  api.terrain(manager);
+  tick();tick();tick();
+  api.terrain(manager);
+  assert.deepEqual(variants,[[false,undefined],[true,1]]);
+  assert.equal(terrain.uniforms.u_lanternTransparencyPass,undefined);
+  assert.equal(terrain.transparent,false);
+  assert.equal(scene.children.length,2);
+  assert.equal(api.pending,false);
+  assert.equal(state.applied,1);
+});
+test('hold previous lighting, warm only distinct programs and a shadow caster, never synchronously wait on link',()=>{
+  const {api,state,tick,scene}=setup();
+  const custom = new Mesh(new BoxGeometry(), new MeshBasicMaterial());
+  custom.material.onBeforeCompile=()=>assert.fail('custom'); scene.add(custom);
+  assert.deepEqual(api.select(on),off);
+  tick(); assert.equal(state.compiled,1);
+  tick(); tick(); assert.equal(state.compiled,2);
+  assert.equal(state.reads,0); assert.equal(state.applied,0);
+  state.ready=true;
+  tick(); assert.equal(state.reads,2);
+  tick(); assert.equal(state.applied,1); assert.equal(state.reads,4);
+  assert.equal(state.cleaned,2); assert.equal(api.select(on),on);
+  assert.equal(api.pending,false);
+});
+test('superseded style, page exit, context loss, deadline, unsupported or broken driver release probes',()=>{
+  for(const action of ['revert','dispose','lost','timeout','unsupported','fail']) {
+    const {api,state,tick}=setup();
+    if(action==='unsupported')state.supported=false;
+    if(action==='fail')state.fail=true;
+    const pending = api.select(on);
+    if(action==='unsupported') assert.equal(pending,on);
+    tick();
+    if(action==='revert')api.select(off);
+    if(action==='dispose')api.dispose();
+    if(action==='lost')state.lost=true;
+    if(action==='timeout')state.time=2000;
+    tick();tick();
+    assert.equal(api.pending,false);
+    assert.equal(state.compiled,state.cleaned);
+    assert.equal(state.applied,['timeout','fail'].includes(action)?1:0);assert.equal(state.reads,0);
+  }
+});

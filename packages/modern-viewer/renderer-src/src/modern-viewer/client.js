@@ -25,6 +25,7 @@ import { installObsLayout } from "./obs-layout.js";
 import { installViewerLayout } from "./viewer-layout.js";
 import { loadSceneSettings, resolveSceneQuality, applySceneQuality, applySceneWeather, sceneColourFilter, installSunShadowBudget } from './scene-quality.js';
 import { installSceneSettings } from './scene-settings.js';
+import { createLightingWarmup } from './lighting-warmup.js';
 import { CameraDirector, loadCameraSettings, cameraCollisionDistance } from './camera-director.js';
 import { installCameraSettings } from './camera-settings.js';
 import { installAgentViewGallery } from './agent-view-gallery.js';
@@ -224,6 +225,7 @@ let sceneStorage; try { sceneStorage = window.localStorage; } catch {}
 let sceneSettings = loadSceneSettings(sceneStorage, { quality: queryValue('quality'), style: queryValue('style'), avatarSampling: queryValue('avatarSampling') });
 let qualityPreference = normalizeQualityPreference(sceneSettings.quality);
 let activeScenePolicy = null, sceneSettingsUi = null;
+let lightingWarmup = null;
 let cameraSettings = loadCameraSettings(sceneStorage), cameraDirector = null, cameraSettingsUi = null;
 let godViewController = null, pendingBuildingCatalog = [], pendingGodViewShowcase = null, godViewShowcasePill = null, godViewShowcasePillTimer = null;
 if (isPhotoView || queryValue('fov') !== null) cameraSettings = { ...cameraSettings, fov: thirdPersonFov };
@@ -2819,6 +2821,7 @@ function refreshDungeonCutawayMaterials() {
       registerDungeonCutawayMaterial(candidate);
     }
   }
+  lightingWarmup?.terrain(manager);
 }
 
 function registerDungeonCutawayMaterial(material) {
@@ -6122,6 +6125,13 @@ function configureTrustedAvatarLighting() {
   rim.target.position.set(0, 0.9, 0);
   scene.add(fill, rim, rim.target);
   avatarPresentationLights = { fill, rim, target: rim.target };
+  if (!isObsOverlay && !isPhotoView) {
+    lightingWarmup = createLightingWarmup(world, avatarPresentationLights, () => {
+      if (world === globalThis.world && adaptiveQualityController) refreshSceneQuality(adaptiveQualityController.getSnapshot());
+    });
+    window.addEventListener('pagehide', lightingWarmup.dispose, { once: true });
+    renderer.domElement.addEventListener('webglcontextlost', lightingWarmup.dispose);
+  }
   return true;
 }
 
@@ -6187,6 +6197,7 @@ function refreshSceneQuality(quality) {
   if (world?.playerStateReactive && ['survival', 'adventure', 'creative', 'spectator'].includes(pendingAvatarState?.gameMode)) {
     world.playerStateReactive.gameMode = pendingAvatarState.gameMode;
   }
+  if (lightingWarmup) activeScenePolicy = lightingWarmup.select(activeScenePolicy);
   applySceneQuality(world, activeScenePolicy);
   if (avatarPresentationLights) {
     // Zero-intensity lights still occupy Three.js lighting uniforms and shader loops.
