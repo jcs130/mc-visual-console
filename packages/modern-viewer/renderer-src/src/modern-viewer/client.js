@@ -1188,6 +1188,7 @@ async function initializeRenderer(version) {
     };
     await viewer.startWorld(emptyWorld, renderDistance, viewer.playerState.reactive, initial);
     gateRendererDiagnostics(globalThis.documentRenderer);
+    if (!isObsOverlay && !isPhotoView && globalThis.world?.renderer) globalThis.world.renderer.keepViewerPrograms = true;
     if (isPhotoView) {
       const pauseCaptureRendering = (paused) => {
         if (typeof paused === "boolean") viewer.inWorldRenderingConfig.paused = paused;

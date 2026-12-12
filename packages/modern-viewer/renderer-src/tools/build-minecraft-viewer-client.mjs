@@ -3,6 +3,7 @@ import {patchViewerChunkRendering} from './viewer-chunk-rendering-patch.mjs';
 import {chunk262Plugin} from './chunk-26.2-compat.mjs';
 import {patchRendererMovement} from './minecraft-viewer-movement-patch.mjs';
 import {patchRendererMemory} from './minecraft-viewer-memory-patch.mjs';
+import {patchViewerProgramReuse} from './viewer-program-reuse.mjs';
 import {assertViewerVersion} from '../host/viewer-version.mjs';
 import {viewerDataAlias} from './viewer-data-alias.mjs';
 import {withViewerMissingMaterial} from './viewer-missing-material.mjs';
@@ -290,6 +291,13 @@ const buildResult = await build({
     await viewerReactiveModule(sourceRoot),
     { name: 'cortico-minecraft-1.20.6', setup(context) {
       context.onResolve({ filter: /^minecraft-data$/ }, () => ({ path: aliasFile }))
+      // Some optional model loaders bundle older, private copies of Three.
+      // Target only the renderer's pinned release.
+      const threeBuild = path.dirname(sourceRequire.resolve('three'))
+      context.onLoad({ filter: /[\\/]three[\\/]build[\\/]three\.module\.js$/ }, async ({path:file}) => {
+        if (path.dirname(file) !== threeBuild) return
+        return {contents: patchViewerProgramReuse(await readFile(file, 'utf8')), loader: 'js', resolveDir: threeBuild}
+      })
       context.onResolve({ filter: /^mc-assets\/dist\// }, ({ path: request }) => {
         const file = request.slice('mc-assets/dist/'.length)
         const legacyTexture = file.match(/^other-textures\/(?:latest|1\.21\.2)\/(.+\.png)$/)
