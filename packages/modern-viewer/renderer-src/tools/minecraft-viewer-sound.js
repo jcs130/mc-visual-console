@@ -117,6 +117,79 @@ function cortiSvcInitiallyEnabled() {
   } catch { return false; }
 }
 
+function cortiSvcClips(context, destination, subscribed) {
+  // Only confirmed self speech arrives as a complete Opus clip. Keep nearby voices live.
+  let active;
+  const stop = stream => { if (active && (stream === undefined || active.stream === stream)) active.finish(false); };
+  function play(packet, ack) {
+    if (typeof ack !== 'function') return;
+    const { stream, frames, bytes } = packet || {};
+    const ctx = context();
+    const reply = played => ack({ stream, played });
+    if (!subscribed() || active || ctx?.state !== 'running' || !Number.isSafeInteger(stream)
+        || !Number.isInteger(frames) || frames < 1 || frames > 1500
+        || !(bytes instanceof ArrayBuffer || ArrayBuffer.isView(bytes))
+        || bytes.byteLength > 2097152 + frames * 2) return reply(false);
+    const data = bytes instanceof ArrayBuffer ? new Uint8Array(bytes)
+      : new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    let decoder, source, written = 0;
+    const ticket = { stream, finish };
+    active = ticket;
+    const timeout = setTimeout(() => finish(false), frames * 20 + 5000);
+    function finish(played) {
+      if (active !== ticket) return;
+      active = undefined;
+      clearTimeout(timeout);
+      if (decoder && decoder.state !== 'closed') decoder.close();
+      if (source) {
+        source.onended = null;
+        if (!played) try { source.stop(); } catch { /* not started */ }
+        source.disconnect();
+      }
+      reply(played);
+    }
+    const fail = () => finish(false);
+    try {
+      const buffer = ctx.createBuffer(1, frames * 960, 48000);
+      const pcm = buffer.getChannelData(0);
+      decoder = new window.AudioDecoder({
+        error: fail,
+        output(audio) {
+          try {
+            if (active !== ticket || audio.sampleRate !== 48000 || audio.numberOfChannels !== 1
+                || audio.numberOfFrames !== 960 || written + 960 > pcm.length) return fail();
+            audio.copyTo(pcm.subarray(written, written + 960), { planeIndex: 0, format: 'f32-planar' });
+            written += 960;
+          } catch { fail(); } finally { audio.close(); }
+        },
+      });
+      decoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 1 });
+      let offset = 0;
+      for (let i = 0; i < frames; i++) {
+        if (offset + 2 > data.length) return fail();
+        const length = data[offset] | (data[offset + 1] << 8);
+        offset += 2;
+        if (!length || length > 4096 || offset + length > data.length) return fail();
+        decoder.decode(new window.EncodedAudioChunk({ type: 'key', timestamp: i * 20000,
+          data: data.subarray(offset, offset + length) }));
+        offset += length;
+      }
+      if (offset !== data.length) return fail();
+      void decoder.flush().then(() => {
+        if (active !== ticket) return;
+        if (!subscribed() || ctx.state !== 'running' || ctx !== context() || written !== pcm.length) return fail();
+        decoder.close();
+        source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.connect(destination());
+        source.onended = () => finish(true);
+        source.start();
+      }).catch(fail);
+    } catch { fail(); }
+  }
+  return { play, stop };
+}
+
 function cortiInstallWorldSound(socket) {
   const button = document.getElementById('corti-sound-toggle');
   const musicButton = document.getElementById('corti-music-toggle');
@@ -222,6 +295,7 @@ function cortiInstallWorldSound(socket) {
   const bindings = [];
   const localTimers = new Map();
   const now = () => performance.now();
+  const clips = cortiSvcClips(() => context, () => channel('svcVoice'), () => svcSubscribed);
   const svcPlayback = typeof cortiCreateSvcVoicePlayback === 'function' ? cortiCreateSvcVoicePlayback({
     context: () => context, destination: () => channel('svcVoice'), now,
     Decoder: window.AudioDecoder, Chunk: window.EncodedAudioChunk, secure: window.isSecureContext !== false,
@@ -232,8 +306,8 @@ function cortiInstallWorldSound(socket) {
       && svcBrowserSupport && context?.state === 'running' && volumes.master && volumes.svcVoice);
     if (svcSubscribed === next) return;
     svcSubscribed = next;
-    if (connected) socket.emit('svcVoiceSubscribe', next, 1);
-    if (!next) svcPlayback?.reset();
+    if (connected) socket.emit('svcVoiceSubscribe', next, 1, 1);
+    if (!next) { clips.stop(); svcPlayback?.reset(); }
   };
   const audioContextChanged = () => { syncSvcSubscription(); update(); };
   const musicIncluded = () => manifest?.audioProfile !== 'effects-only';
@@ -454,7 +528,7 @@ function cortiInstallWorldSound(socket) {
   };
   const reset = () => {
     generation += 1; stop();
-    svcPlayback?.reset();
+    clips.stop(); svcPlayback?.reset();
     for (const timer of localTimers.keys()) clearTimeout(timer);
     localTimers.clear(); entities.clear(); recentServerSounds.clear();
     origin = null; explicitMusic = null; musicContextKey = null;
@@ -811,7 +885,9 @@ function cortiInstallWorldSound(socket) {
     else restoreSvcPreference();
     audioContextChanged();
   });
-  on('svcVoiceReset', () => svcPlayback?.reset());
+  on('svcVoiceReset', () => { clips.stop(); svcPlayback?.reset(); });
+  on('svcClipStop', clips.stop);
+  on('svcVoiceClip', clips.play);
   on('svcVoice', packet => { if (svcSubscribed) svcPlayback?.packet(packet); });
   on('svcVoiceDrain', (stream, acknowledge) => {
     if (!svcPlayback || typeof acknowledge !== 'function') return;

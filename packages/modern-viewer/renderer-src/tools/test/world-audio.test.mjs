@@ -857,3 +857,37 @@ test('audio diagnostics distinguish absent custom events, intentional silence an
  const e=v.api.state().evidence;assert.equal(e.started,1);assert.equal(e.missing,1);assert.equal(e.failed,0);
  assert.equal(e.byCategory.players,1);assert.equal(e.missingEvents[0].name,'pack:missing');v.close();
 });
+
+test('self speech uses the audio clock, acknowledges completion only, and stops on reset', async () => {
+  const sources = [];
+  const ctx = { state: 'running',
+    createBuffer: (_, n) => ({ getChannelData: () => new Float32Array(n) }),
+    createBufferSource: () => {
+      const source = { connect() {}, disconnect() {}, start() { sources.push(this); }, stop() { this.stopped = true; } };
+      return source;
+    } };
+  class Decoder {
+    constructor({ output }) { this.output = output; }
+    configure() {}
+    close() { this.state = 'closed'; }
+    decode() { this.output({ sampleRate: 48000, numberOfChannels: 1, numberOfFrames: 960, copyTo() {}, close() {} }); }
+    async flush() {}
+  }
+  const make = runInContext(script.slice(script.indexOf('function cortiSvcClips'), script.indexOf('function cortiInstallWorldSound')) + '\ncortiSvcClips',
+    createContext({ setTimeout, clearTimeout, window: { AudioDecoder: Decoder, EncodedAudioChunk: class {} } }));
+  const player = make(() => ctx, () => ({}), () => true);
+  const packet = { stream: 7, frames: 1, bytes: new Uint8Array([1,0,1]) };
+  const replies = [], ack = value => replies.push(value.played);
+  player.play(packet, ack);
+  await flush();
+  assert.equal(replies.length, 0);
+  player.stop(6);
+  sources[0].onended();
+  player.play(packet, ack);
+  await flush();
+  player.stop();
+  assert.equal(sources[1].stopped, true);
+  player.play({ ...packet, frames: 2 }, ack);
+  player.play({ ...packet, frames: 1501 }, ack);
+  assert.deepEqual(replies, [true, false, false, false]);
+});
