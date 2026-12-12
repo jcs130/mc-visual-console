@@ -1,4 +1,5 @@
 import{installAtlasAnimations}from'./resource-packs/atlas-gpu.js';
+import {gateRendererDiagnostics} from './renderer-diagnostics.js';
 import {
   AppViewer,
   ResourcesManager,
@@ -1186,6 +1187,7 @@ async function initializeRenderer(version) {
       setBlockStateId: () => {},
     };
     await viewer.startWorld(emptyWorld, renderDistance, viewer.playerState.reactive, initial);
+    gateRendererDiagnostics(globalThis.documentRenderer);
     if (isPhotoView) {
       const pauseCaptureRendering = (paused) => {
         if (typeof paused === "boolean") viewer.inWorldRenderingConfig.paused = paused;

@@ -48,3 +48,21 @@ test('static subtree batches retain animated ancestor transforms and all origina
  for(const scale of [1,.4,2]){for(const m of[a,b]){m.bones.get('Root').rotation.y=.6;m.bones.get('Hand').rotation.x=-1.2;m.bones.get('Hand').scale.set(scale,1,1);m.root.position.set(10,64,-20);}assert.deepEqual(samples(b).rows,samples(a).rows);}
  batch.dispose();a.dispose();b.dispose();material.dispose();
 });
+
+test('static batching prunes empty rotation pivots but retains locators and mixed materials', () => {
+  const cube = {origin:[1,2,3],size:[2,3,4],pivot:[1,2,3],rotation:[20,-35,15],uv:[0,0]};
+  const bones = [{name:'Hand',pivot:[0,0,0],cubes:Array(50).fill(cube)},
+    {name:'RightHandLocator',parent:'Hand',pivot:[2,3,0]}];
+  const geometry = {'minecraft:geometry':[{description:{texture_width:64,texture_height:64},bones}],format_version:'1.12.0'};
+  const material = new THREE.MeshBasicMaterial(), other = new THREE.MeshBasicMaterial();
+  const m = createNativeBedrockModel(geometry, material);
+  const hand = m.bones.get('Hand'), mixed = hand.children[0];
+  mixed.children[0].material = other;
+  const before = samples(m);
+  const batch = batchStaticYsmBones(m, material, [], ['Hand']);
+  assert.deepEqual(hand.children.filter(c => c.userData.nativeCubeRotation), [mixed]);
+  assert.equal(mixed.children.length, 1);
+  assert.equal(m.bones.get('RightHandLocator').parent, hand);
+  assert.deepEqual(samples(m).rows, before.rows);
+  batch.dispose(); m.dispose(); material.dispose(); other.dispose();
+});

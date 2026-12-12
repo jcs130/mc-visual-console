@@ -65,7 +65,16 @@ export function batchStaticYsmBones(model,material,definitions,dynamicBones=[]) 
       let geometry;
       try{geometry=mergeGeometries(parts);}finally{for(const part of parts)part.dispose();}
       if(!geometry)throw Error('YSM_STATIC_BATCH_FAILED');
-      geometries.push(geometry);for(const mesh of meshes)mesh.removeFromParent();
+      geometries.push(geometry);
+      for (const mesh of meshes) {
+        const parent = mesh.parent;
+        mesh.removeFromParent();
+        // A rotated Bedrock cube has a private pivot. Once its last face
+        // is baked, keeping the pivot costs a world matrix on every frame.
+        // Never prune a bone, locator, or a pivot holding another material.
+        if (parent.userData.nativeCubeRotation === true && !parent.children.length &&
+            parent !== model.root && !bones.has(parent)) parent.removeFromParent();
+      }
       const batch=new Mesh(geometry,material);batch.name=target.name+' static geometry';target.add(batch);
     }
     return {geometries,dispose(){for(const geometry of geometries)geometry.dispose();}};
