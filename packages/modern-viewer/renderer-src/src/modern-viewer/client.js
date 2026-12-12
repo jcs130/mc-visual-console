@@ -2,6 +2,7 @@ import{installAtlasAnimations}from'./resource-packs/atlas-gpu.js';
 import {gateRendererDiagnostics} from './renderer-diagnostics.js';
 import {
   AppViewer,
+  configureViewerSkin,
   ResourcesManager,
   createGraphicsBackendSingleThread,
 } from "minecraft-renderer/dist/minecraft-renderer.js";
@@ -6220,6 +6221,7 @@ function refreshSceneQuality(quality) {
     avatarPresentationLights.fill.intensity = activeScenePolicy.style === 'native' ? 0 : .24;
     avatarPresentationLights.rim.intensity = activeScenePolicy.style === 'native' ? 0 : activeScenePolicy.style === 'cinematic' ? .32 : .18;
   }
+  lightingWarmup?.primeArrival(configureViewerSkin, usesWorldAvatar ? patchDungeonCutawayShader : null);
   const reasons = { overlay: '透明覆盖', observer: '环绕／切面视角', spectator: '旁观模式', 'unconfirmed-mode': '等待角色模式', 'loading-section': '等待所在区域加载', disabled: '手动关闭' };
   sceneSettingsUi?.status(`${quality?.mode === 'performance' ? '省电' : quality?.mode === 'high' ? '精细' : '均衡'} · 遮挡剔除${activeScenePolicy.smartCull ? '已启用' : '未启用（' + reasons[activeScenePolicy.cullingReason] + '）'} · ${activeScenePolicy.shadows ? '角色阴影开启' : '轻量光照'}`);
 }

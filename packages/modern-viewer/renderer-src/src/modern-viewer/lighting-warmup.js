@@ -1,9 +1,43 @@
-import { Material, MeshDepthMaterial, DoubleSide, FrontSide, BackSide, NormalBlending } from 'three';
+import { Material, MeshDepthMaterial, DoubleSide, FrontSide, BackSide, NormalBlending,
+  MeshBasicMaterial, MeshStandardMaterial, BoxGeometry, Mesh, Texture, InstancedMesh, Color } from 'three';
 
 // Never stall or hide the current picture waiting for a new lighting rig.
 // Use the programs actually in view as representatives. Preparing the same
 // material for every block/entity would scale with the size of the world.
 const signature = p => [p.style !== 'native', p.shadows].join(':');
+
+// A new player enters the scene once before their skin decodes, and again
+// with the map. Each pass uses two sides and two log-depth variants. Prepare
+// only those program keys, without requesting a profile or drawing a dummy.
+function arrivalPasses(configureSkin, cutaway) {
+  const queue = [], geometry = new BoxGeometry(), map = new Texture();
+  for (const texture of [null, map]) {
+    const layer = side => new MeshStandardMaterial({ side, map: texture });
+    const skin = { layer1Material: layer(FrontSide), layer2Material: layer(DoubleSide),
+      layer1MaterialBiased: layer(FrontSide), layer2MaterialBiased: layer(DoubleSide) };
+    configureSkin({ skin });
+    for (const m of Object.values(skin)) queue.push({object: new Mesh(geometry, m), m});
+  }
+  if (cutaway) {
+    // Local clipping can turn ordinary front/back surfaces transparent long
+    // after joining. These passes have no instance attributes.
+    for (const texture of [null, map]) for (const side of [FrontSide, BackSide]) {
+      const m = new MeshBasicMaterial({map:texture, transparent:true, side});
+      if (cutaway(m)) queue.push({object:new Mesh(geometry, m), m});
+    }
+    const tinted = new MeshBasicMaterial({map, transparent:true, vertexColors:true, alphaTest:.1});
+    if (cutaway(tinted)) queue.push({object:new Mesh(geometry, tinted), m:tinted});
+    // Coloured instances use a different shader than the regular cube buffer.
+    for (const patched of [false, true]) {
+      const m = new MeshBasicMaterial({map, transparent:true});
+      if (patched && !cutaway(m)) continue;
+      const object = new InstancedMesh(geometry, m, 1);
+      object.setColorAt(0, new Color(0xffffff));
+      queue.push({object, m});
+    }
+  }
+  return queue;
+}
 function representatives(scene, renderer, shadows) {
   const unique = new Map();
   let caster;
@@ -80,6 +114,7 @@ export function createLightingWarmup(world, lights, invalidate, {
 } = {}) {
   const { scene, renderer } = world;
   let current, job;
+  let arrivalKey;
   let warmedTerrain = new WeakSet();
   function clear() {
     if (!job) return;
@@ -191,6 +226,15 @@ export function createLightingWarmup(world, lights, invalidate, {
     const next = job = { queue, policy: current, start: clock(), pending: [], ready: new Set() };
     next.frame = frame(() => tick(next));
   }
-  function dispose() { clear(); current = undefined; warmedTerrain = new WeakSet(); }
-  return { select, terrain, dispose, get pending() { return !!job; } };
+  function primeArrival(configureSkin, cutaway) {
+    if (!current || job || !renderer.keepViewerPrograms || !world.camera || !world.directionalLight ||
+        !scene.fog || !renderer.extensions?.has?.('KHR_parallel_shader_compile')) return;
+    const key = signature(current);
+    if (arrivalKey === key) return;
+    arrivalKey = key;
+    const next = job = { queue: arrivalPasses(configureSkin, cutaway), policy: current, start: clock(), pending: [], ready: new Set() };
+    next.frame = frame(() => tick(next));
+  }
+  function dispose() { clear(); current = undefined; arrivalKey = undefined; warmedTerrain = new WeakSet(); }
+  return { select, terrain, primeArrival, dispose, get pending() { return !!job; } };
 }

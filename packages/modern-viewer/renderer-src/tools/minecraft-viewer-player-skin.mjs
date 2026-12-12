@@ -7,6 +7,10 @@ export function localProfileTexture(value) {
 /** Await decoded skins and reject responses for a superseded profile or entity. */
 export function patchRendererPlayerSkin(source) {
   const replacements = [
+    // Reuse the pinned renderer's exact material setup, including its depth
+    // callback. Copying that function would change Three's program cache key.
+    ['function M1(n){let e=n.skin,t=[e.layer1Material,e.layer1MaterialBiased,',
+      'export {M1 as configureViewerSkin};function M1(n){let e=n.skin,t=[e.layer1Material,e.layer1MaterialBiased,'],
     ['let t=await(await fetch(n,{})).arrayBuffer();return`data:image/png;base64,${O.from(t).toString("base64")}`',
       'let r=await fetch(n,{});if(!r.ok)throw Error("SKIN_TEXTURE_UNAVAILABLE_HTTP_"+r.status);if(!(r.headers.get("content-type")??"").toLowerCase().split(";")[0].trim().match(/^image\\/png$/))throw Error("SKIN_TEXTURE_CONTENT_TYPE");let t=await r.arrayBuffer();if(t.byteLength<24||t.byteLength>65536||![137,80,78,71,13,10,26,10].every((v,i)=>new Uint8Array(t)[i]===v))throw Error("SKIN_TEXTURE_FORMAT");return`data:image/png;base64,${O.from(t).toString("base64")}`'],
     ['this.loadAndApplySkin(e,i,a).then(async()=>{', 'await this.loadAndApplySkin(e,i,a).then(async()=>{'],

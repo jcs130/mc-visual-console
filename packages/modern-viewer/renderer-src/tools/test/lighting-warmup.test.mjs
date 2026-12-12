@@ -46,6 +46,42 @@ function setup() {
   api.select(off);
   return {api,state,tick,scene,renderer};
 }
+test('late player and cutaway variants prime once, off scene, in one-compile frame slices',()=>{
+  const {api,state,tick,scene,renderer}=setup();
+  const bias=()=>{}, cut=()=>{}, variants=[];
+  function configure({skin}) {
+    for(const mat of [skin.layer1MaterialBiased,skin.layer2MaterialBiased]){
+      mat.userData.logDepthBiasApplied=true;
+      mat.onBeforeCompile=bias;
+    }
+  }
+  const patch=m=>{m.userData.lanternVisibilityVersion=11;m.onBeforeCompile=cut;return true};
+  renderer.compile=proxy=>{
+    const m=proxy.material;
+    assert.equal(proxy.parent,null);
+    variants.push([!!m.map,m.side,m.onBeforeCompile===bias,m.onBeforeCompile===cut,!!proxy.instanceColor,m.vertexColors].join(':'));
+    renderer.properties.set(m,{programs:new Map()});
+    m.addEventListener('dispose',()=>state.cleaned++);
+  };
+  api.primeArrival(configure,patch);
+  assert.equal(api.pending,false);
+  scene.fog={};
+  state.supported=false;
+  api.primeArrival(configure,patch);
+  assert.equal(api.pending,false);
+  state.supported=true;
+  for(let i=0;i<16;i++){
+    api.primeArrival(configure,patch);
+    tick();
+    assert.equal(variants.length,Math.min(i+1,15));
+  }
+  assert.equal(new Set(variants).size,15);
+  assert.equal(scene.children.length,2);
+  assert.equal(state.cleaned,15);
+  assert.equal(api.pending,false);
+  api.dispose();
+});
+
 test('terrain primes patched normal and transparent variants once, without copying textures or mutating uniforms',()=>{
   const {api,state,tick,scene,renderer}=setup();
   const atlas=new Texture();
