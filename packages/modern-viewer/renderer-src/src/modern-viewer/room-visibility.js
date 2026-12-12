@@ -1,4 +1,4 @@
-import { DataTexture, NearestFilter, RedFormat, RGFormat, UnsignedByteType, Vector3, Vector4 } from "three";
+import { DataTexture, MeshBasicMaterial, NearestFilter, RedFormat, RGFormat, UnsignedByteType, Vector3, Vector4 } from "three";
 
 export const ROOM_RADIUS = 6;
 export const MAX_ROOM_RADIUS = 96;
@@ -537,6 +537,9 @@ export function patchCutawayMaterial(material, uniforms) {
 
 function patchStandardMaterial(material, uniforms) {
   const previous = material.onBeforeCompile;
+  const stockUnlit = material.constructor === MeshBasicMaterial
+    && previous === MeshBasicMaterial.prototype.onBeforeCompile
+    && material.customProgramCacheKey === MeshBasicMaterial.prototype.customProgramCacheKey;
   const programKey = material.customProgramCacheKey();
   material.onBeforeCompile = function (shader, renderer) {
     previous.call(this, shader, renderer);
@@ -557,6 +560,10 @@ function patchStandardMaterial(material, uniforms) {
     shader.fragmentShader = shader.fragmentShader.replace(/}\s*$/, '#ifdef USE_MAP\nlanternApplyGodviewFoliage(vMapUv);\n#endif\ngl_FragColor.a *= lanternSurfaceOpacity;\n}');
   };
   material.customProgramCacheKey = () => `${programKey}:lantern-visibility-${CUTAWAY_MATERIAL_VERSION}`;
+  // The cutaway computes world positions itself. It never consumes shadow
+  // maps or light counts. Pair the exact two hooks, rather than trusting a
+  // userData flag copied to unrelated materials or replacement callbacks.
+  if (stockUnlit) material.onBeforeCompile.viewerUnlitKey = material.customProgramCacheKey;
   material.userData.lanternVisibilityVersion = CUTAWAY_MATERIAL_VERSION;
   material.needsUpdate = true;
   return true;

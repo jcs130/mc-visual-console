@@ -12,13 +12,18 @@ function representatives(scene, renderer, shadows) {
     const materials = Array.isArray(object.material) ? object.material : [object.material];
     for (const m of materials) {
       if (!m?.visible || !(m.isMeshBasicMaterial || m.isMeshStandardMaterial || m.isMeshLambertMaterial)
-        || (m.onBeforeCompile !== Material.prototype.onBeforeCompile && !m.userData.lanternVisibilityVersion) || m.isNodeMaterial) continue;
+        || (m.onBeforeCompile !== Material.prototype.onBeforeCompile && !m.userData.lanternVisibilityVersion
+          && !(m.isMeshStandardMaterial && m.userData.logDepthBiasApplied)) || m.isNodeMaterial) continue;
       const program = renderer.properties.get(m).currentProgram;
       if (!program) continue;
       if (shadows && object.castShadow && !object.customDepthMaterial && !caster) caster = { object, m, depth: true };
-      if (!unique.has(program) && unique.size < 14) unique.set(program, { object, m });
+      if (m.isMeshBasicMaterial && !m.defines && (m.onBeforeCompile === Material.prototype.onBeforeCompile
+          || m.onBeforeCompile.viewerUnlitKey === m.customProgramCacheKey)) continue;
+      if (!unique.has(program) && unique.size < 14) unique.set(program, { object, m, program });
     }
   });
+  // Stock unlit meshes reuse the current light-independent key. Prioritize
+  // the more expensive character passes when new actors arrive mid-switch.
   return [...(caster ? [caster] : []), ...unique.values()];
 }
 
@@ -30,6 +35,10 @@ function prepare({ object, m, depth, overlay }, { scene, renderer, camera, direc
   // ShaderMaterial.clone() would duplicate atlas textures through uniforms.
   const template = m.isShaderMaterial ? Object.assign(Object.create(m), { uniforms: {}, uniformsGroups: [] }) : m;
   const material = depth ? new MeshDepthMaterial() : template.clone();
+  if (!depth && m.isMeshStandardMaterial && m.userData.logDepthBiasApplied) {
+    material.onBeforeCompile = m.onBeforeCompile;
+    material.customProgramCacheKey = m.customProgramCacheKey;
+  }
   if (!depth && m.userData.lanternVisibilityVersion) {
     material.onBeforeCompile = m.onBeforeCompile;
     material.customProgramCacheKey = m.customProgramCacheKey;
@@ -112,6 +121,19 @@ export function createLightingWarmup(world, lights, invalidate, {
           next.pending.push(prepare(next.queue.shift(), world, lights, next.policy));
         }
         if (!next.queue.length && next.pending.every(e => e.programs.every(p => next.ready.has(p)))) {
+          // Texture decoding and entity tracking continue while the first
+          // programs link. Pick up late character and held-item variants once.
+          if (next.seen) {
+            const seen = next.seen;
+            next.seen = null;
+            next.queue = representatives(scene, renderer, false)
+              .filter(e => !seen.has(e.program) && (e.m.isMeshStandardMaterial || e.m.isMeshLambertMaterial))
+              .slice(0, 6);
+            if (next.queue.length) {
+              next.frame = frame(() => tick(next));
+              return;
+            }
+          }
           return finish(next.policy);
         }
       }
@@ -138,7 +160,8 @@ export function createLightingWarmup(world, lights, invalidate, {
         if (pass.overlay || !queue.some(x => !x.depth && x.m === pass.m)) queue.push(pass);
       }
       if (!queue.length) { current = desired; return desired; }
-      const next = job = { queue, policy: desired, start: clock(), pending: [], ready: new Set() };
+      const next = job = { queue, policy: desired, start: clock(), pending: [], ready: new Set(),
+        seen: new Set(queue.map(e => e.program)) };
       next.frame = frame(() => tick(next));
     }
     return { ...desired, style: current.style, shadows: current.shadows };

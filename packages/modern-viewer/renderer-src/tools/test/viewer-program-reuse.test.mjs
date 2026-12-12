@@ -5,6 +5,7 @@ import {readFileSync} from 'node:fs';
 import {dirname, join} from 'node:path';
 import {patchViewerProgramReuse} from '../viewer-program-reuse.mjs';
 import {MeshBasicMaterial, MeshLambertMaterial, ShaderLib} from 'three';
+import {patchCutawayMaterial} from '../../src/modern-viewer/room-visibility.js';
 
 const upstream = readFileSync(join(dirname(createRequire(import.meta.url).resolve('three')), 'three.module.js'), 'utf8');
 test('stock unlit meshes share lighting variants without dropping fog, map or skinning keys or affecting custom shaders',()=>{
@@ -24,7 +25,16 @@ test('stock unlit meshes share lighting variants without dropping fog, map or sk
   assert.ok(flat.fog&&flat.map&&flat.skinning);
   class Custom extends MeshBasicMaterial {}
   const custom=new MeshBasicMaterial();custom.onBeforeCompile=()=>{};
-  for(const p of [get(new Custom()),get(new MeshLambertMaterial(),true,'lambert'),get(custom),get(standard,false)]){
+  patchCutawayMaterial(custom,{});
+  const guard=new MeshBasicMaterial({transparent:true});
+  patchCutawayMaterial(guard,{});
+  assert.equal(get(guard).numDirLights,0);
+  const shader={...ShaderLib.basic,uniforms:{}};
+  guard.onBeforeCompile(shader,{});
+  assert.match(shader.fragmentShader,/lanternApplyCutaway/);
+  assert.doesNotMatch(shader.fragmentShader,/USE_SHADOWMAP|NUM_(?:DIR|POINT|SPOT|HEMI)/);
+  guard.customProgramCacheKey=()=> 'other';
+  for(const p of [get(guard),get(new Custom()),get(new MeshLambertMaterial(),true,'lambert'),get(custom),get(standard,false)]){
     assert.equal(p.numDirLights,2);assert.equal(p.shadowMapEnabled,true);
   }
 });

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Mesh, Scene, PerspectiveCamera, MeshLambertMaterial, MeshBasicMaterial, BoxGeometry, ShaderMaterial, Texture } from 'three';
+import { Mesh, Scene, PerspectiveCamera, MeshLambertMaterial, MeshStandardMaterial, MeshBasicMaterial, BoxGeometry, ShaderMaterial, Texture } from 'three';
 import { createLightingWarmup } from '../../src/modern-viewer/lighting-warmup.js';
 
 const off = { style:'native', shadows:false }, on = { style:'cinematic', shadows:true };
@@ -85,6 +85,28 @@ test('hold previous lighting, warm only distinct programs and a shadow caster, n
   tick(); assert.equal(state.reads,2);
   tick(); assert.equal(state.applied,1); assert.equal(state.reads,4);
   assert.equal(state.cleaned,2); assert.equal(api.select(on),on);
+  assert.equal(api.pending,false);
+});
+test('late skin variants are picked up once, with the original arm depth hook and no unlit recompiles',()=>{
+  const {api,state,tick,scene,renderer}=setup();
+  const add=(material)=>{
+    scene.add(new Mesh(scene.children[0].geometry,material));
+    renderer.properties.set(material,{currentProgram:{}});
+  };
+  add(new MeshBasicMaterial());
+  api.select(on);tick();tick();
+  const skin=new MeshStandardMaterial();
+  skin.userData.logDepthBiasApplied=true;
+  const bias=skin.onBeforeCompile=()=>{};
+  add(skin);
+  const hooks=[],compile=renderer.compile.bind(renderer);
+  renderer.compile=(obj,...args)=>{hooks.push(obj.material.onBeforeCompile);compile(obj,...args);};
+  state.ready=true;
+  for(let i=0;i<8;i++)tick();
+  assert.deepEqual(hooks,[bias]);
+  assert.equal(state.compiled,3);
+  assert.equal(state.cleaned,3);
+  assert.equal(state.applied,1);
   assert.equal(api.pending,false);
 });
 test('superseded style, page exit, context loss, deadline, unsupported or broken driver release probes',()=>{

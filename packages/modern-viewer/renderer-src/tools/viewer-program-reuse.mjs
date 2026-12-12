@@ -10,13 +10,13 @@ export function patchViewerProgramReuse(source) {
   };
   // r184 basic.glsl has no lighting/shadow consumer. Three still includes
   // light counts in its key, recompiling e.g. signs and chunk placeholders
-  // under each rig. Only normalize the stock builtin, never patched terrain,
-  // depth passes, custom hooks, subclasses or materials that receive light.
+  // under each rig. Only stock unlit and its known cutaway wrapper qualify.
   replaceOnce('return parameters;', `
     if (renderer.keepViewerPrograms && shaderID === 'basic'
         && material.constructor === MeshBasicMaterial && !material.defines
-        && material.onBeforeCompile === MeshBasicMaterial.prototype.onBeforeCompile
-        && material.customProgramCacheKey === MeshBasicMaterial.prototype.customProgramCacheKey) {
+        && ((material.onBeforeCompile === MeshBasicMaterial.prototype.onBeforeCompile
+            && material.customProgramCacheKey === MeshBasicMaterial.prototype.customProgramCacheKey)
+          || material.onBeforeCompile.viewerUnlitKey === material.customProgramCacheKey)) {
       parameters.numDirLights = parameters.numPointLights = parameters.numSpotLights = 0;
       parameters.numSpotLightMaps = parameters.numRectAreaLights = parameters.numHemiLights = 0;
       parameters.numDirLightShadows = parameters.numPointLightShadows = parameters.numSpotLightShadows = 0;
