@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { Group } from 'three';
 import { patchRendererEntityVisibility, patchRendererEntityDamage } from '../minecraft-viewer-entity-visibility.mjs';
 import { tintEntityDamage } from '../../src/modern-viewer/entity-hurt-tint.js';
+import { visibleMobBodySection } from '../../src/modern-viewer/mob-section-visibility.js';
 
 const require = createRequire(import.meta.url);
 const native = readFileSync(require.resolve('minecraft-renderer/dist/minecraft-renderer.js'), 'utf8');
@@ -18,7 +19,8 @@ function renderBlock(source) {
   const end = source.indexOf('if(s.userData.renderHints?.localVehicle)', start);
   assert.ok(start > 0 && end > start);
   assert.equal(source[end - 1], '}');
-  return runInNewContext(`(function(s,t){let r=100,i='test-entity';${source.slice(start, end - 1)}})`);
+  return runInNewContext(`(function(s,t){let r=100,i='test-entity';${source.slice(start, end - 1)}})`,
+    { CortiVisibleMobBodySection: visibleMobBodySection });
 }
 function fixture() {
   const entity = new Group();
@@ -92,6 +94,55 @@ test('distant entities still require a loaded renderable chunk', () => {
   f.setLoaded(true);
   render.call(f.renderer, f.entity, { x: -880, y: 91, z: 236 });
   assert.equal(f.entity.visible, true);
+});
+
+function mobFixture() {
+  const f = fixture();
+  const world = f.renderer.worldRenderer;
+  world.getSectionHeight = () => 16;
+  world.chunkMeshManager = { sectionOcclusionCull: { hasRegisteredSection: () => true } };
+  f.entity.originalEntity = { type: 'hostile', name: 'zombie', height: 1.95, width: 0.6 };
+  return { ...f, world, visibleAt(x, y, z) {
+    f.setPosition({ x, y, z });
+    render.call(f.renderer, f.entity, { x: -880, y: 91, z: 236 });
+    return f.entity.visible;
+  } };
+}
+test('a mob straddling two sections no longer flickers when its feet cross the boundary', () => {
+  const f = mobFixture();
+  for (let frame = 0; frame < 120; frame++) {
+    const offset = frame % 2 ? 0.01 : -0.01;
+    assert.equal(f.visibleAt(-856, 80 + offset, 235), true);
+    assert.equal(f.visibleAt(-864 + offset, 90, 235), true);
+    assert.equal(f.visibleAt(-864 + offset, 80 + offset, 224 + offset), true);
+  }
+  // Touching a plane from outside is not a positive-volume intersection.
+  assert.equal(f.visibleAt(-856, 80 - 1.95, 235), false);
+  assert.equal(f.visibleAt(-864 - 0.3, 90, 235), false);
+  assert.equal(f.visibleAt(-856, 77, 235), false);
+});
+test('mob section fallback never bypasses a hidden, unloaded or unregistered area', () => {
+  const f = mobFixture();
+  f.setOccluded(true);
+  assert.equal(f.visibleAt(-856, 79, 235), false);
+  f.setOccluded(false);
+  f.setLoaded(false);
+  assert.equal(f.visibleAt(-856, 79, 235), false);
+  f.setLoaded(true);
+  f.world.chunkMeshManager.sectionOcclusionCull.hasRegisteredSection = key => key !== '-864,80,224';
+  assert.equal(f.visibleAt(-856, 79, 235), false);
+});
+test('players, dead, hidden, removed or malformed entities keep the original cull', () => {
+  for (const patch of [{ type: 'player' }, { name: 'player' }, { type: 'projectile' },
+    { delete: true }, { removed: true }, { dead: true }, { health: 0 }, { invisible: true },
+    { height: Infinity }, { width: 5000 }]) {
+    const f = mobFixture();
+    Object.assign(f.entity.originalEntity, patch);
+    assert.equal(f.visibleAt(-856, 79, 235), false, JSON.stringify(patch));
+  }
+  const f = mobFixture();
+  f.visibleAt(-856, 90, 235);
+  assert.deepEqual(f.sections, ['-864,80,224'], 'no additional lookups in the common visible case');
 });
 test('renderer upgrades fail explicitly instead of silently losing the adaptation', () => {
   assert.throws(() => patchRendererEntityVisibility('changed renderer'), /anchor changed/);

@@ -3,8 +3,13 @@ import { fileURLToPath } from 'node:url';
 export function patchRendererEntityVisibility(source) {
   const before = 'let c=s.position.x-t.x,u=s.position.y-t.y,h=s.position.z-t.z,p=c*c+u*u+h*h,m=this.worldRenderer.entitySectionKey(s.position.x,s.position.y,s.position.z)';
   const after = 'let entityWorldPosition=this.worldRenderer.sceneOrigin.getWorldPosition(s)??{x:this.worldRenderer.sceneOrigin.toWorldX(s.position.x),y:this.worldRenderer.sceneOrigin.toWorldY(s.position.y),z:this.worldRenderer.sceneOrigin.toWorldZ(s.position.z)},c=entityWorldPosition.x-t.x,u=entityWorldPosition.y-t.y,h=entityWorldPosition.z-t.z,p=c*c+u*u+h*h,m=this.worldRenderer.entitySectionKey(entityWorldPosition.x,entityWorldPosition.y,entityWorldPosition.z)';
-  if (source.split(before).length !== 2) throw Error('minecraft-renderer entity visibility anchor changed');
-  return source.replace(before, after);
+  const visibility = 's.visible=!!((p<r||this.worldRenderer.shouldObjectVisible(s))&&b)';
+  if (source.split(before).length !== 2 || source.split(visibility).length !== 2)
+    throw Error('minecraft-renderer entity visibility anchor changed');
+  const module = fileURLToPath(new URL('../src/modern-viewer/mob-section-visibility.js', import.meta.url));
+  return `import { visibleMobBodySection as CortiVisibleMobBodySection } from ${JSON.stringify(module)};\n`
+    + source.replace(before, after).replace(visibility,
+      's.visible=!!((p<r||this.worldRenderer.shouldObjectVisible(s))&&(b||CortiVisibleMobBodySection(this.worldRenderer,s,entityWorldPosition,m)))');
 }
 
 /** Retain one untinted baseline across overlapping damage events. */
