@@ -833,7 +833,7 @@ const socket = io({
   reconnectionDelayMax: 3_000,
   transports: ["websocket", "polling"],
 });
-if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout, () => godViewController?.getState());
+if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout, () => godViewController?.getState(), isFirstPersonView);
 const showAgentVlm = queryValue("agentVlm") === "1";
 const hideAgentVlm = queryValue("agentVlm") === "0";
 installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
@@ -3639,7 +3639,7 @@ function applyServerTime() {
 
 function applyServerWeather() {
   if (!rendererReady) return;
-  applySceneWeather(viewer?.backend?.backendMethods, sceneSettings, pendingWeather);
+  applySceneWeather(viewer?.backend?.backendMethods, sceneSettings, pendingWeather, isFirstPersonView ? globalThis.world?.scene : undefined);
 }
 
 function maybeApplyPaintingEntity(entity) {

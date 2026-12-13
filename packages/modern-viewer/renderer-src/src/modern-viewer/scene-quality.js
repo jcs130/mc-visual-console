@@ -30,10 +30,35 @@ export function resolveSceneQuality(settings, { mode = 'balanced', view = 'first
     anisotropy: tier === 'high' ? 8 : tier === 'balanced' ? 4 : 1 };
 }
 /** Presentation only: retain the actual weather in the connection state. */
-export function applySceneWeather(backend, settings, weather) {
+export function applySceneWeather(backend, settings, weather, firstPersonScene) {
   const enabled = settings?.weather !== false && weather?.raining === true;
   backend?.setRain?.(enabled);
+  if (enabled && firstPersonScene) softenFirstPersonRain(firstPersonScene.getObjectByName?.('rain-particles'));
   return enabled;
+}
+
+const softenedRain = new WeakSet();
+// The upstream rain module uses camera-relative instanced boxes, with no near
+// exclusion. Fade their footprint on the GPU, never touch the particle loop.
+export function softenFirstPersonRain(mesh) {
+  const material = mesh?.material;
+  if (!mesh?.isInstancedMesh || !material?.isMeshBasicMaterial || softenedRain.has(material)) return;
+  softenedRain.add(material);
+  material.depthWrite = false;
+  const compile = material.onBeforeCompile;
+  const programKey = material.customProgramCacheKey();
+  material.customProgramCacheKey = () => programKey + ':rain-fp-v1';
+  material.onBeforeCompile = function (shader, renderer) {
+    compile.call(this, shader, renderer);
+    shader.vertexShader = shader.vertexShader.replace('#include <begin_vertex>', `
+      #include <begin_vertex>
+      #ifdef USE_INSTANCING
+        float rainDistance = length(instanceMatrix[3].xyz);
+        float rainScale = smoothstep(1.5, 4.0, rainDistance) * (1.0 - smoothstep(12.0, 21.0, rainDistance));
+        transformed *= vec3(0.50, 0.40, 0.50) * rainScale;
+      #endif`);
+  };
+  material.needsUpdate = true;
 }
 export function applySceneQuality(world, policy) {
   if (!world || !policy) return;
