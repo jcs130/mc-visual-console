@@ -3,6 +3,27 @@ import assert from 'node:assert/strict';
 import { BoxGeometry, InstancedMesh, MeshBasicMaterial, Scene, ShaderLib } from 'three';
 import { applySceneWeather } from '../../src/modern-viewer/scene-quality.js';
 import { createSiteOverlay } from '../../src/modern-viewer/blueprint-panel.js';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+
+test('loading placeholders are opt-in for first person without disabling repair', () => {
+  const src = readFileSync(new URL('../../src/modern-viewer/client.js', import.meta.url), 'utf8');
+  const refresh = src.slice(src.indexOf('function refreshChunkLoadingGuards()'), src.indexOf('function disposeChunkLoadingGuards()'));
+  for (const [first, debug, expected] of [[true,false,0],[false,false,1],[true,true,1]]) {
+    const guards = new Map(), sent = [];
+    runInNewContext(refresh + '\nrefreshChunkLoadingGuards()', {
+      isFirstPersonView:first, showChunkDiagnostics:debug, chunkLoadingGuards:guards,
+      world:{}, latestPosition:{pos:{}}, renderDistance:1, chunkGuardRoot:{add(){}},
+      chunkGuardMaterial:{}, chunkGuardGeometry:{}, Mesh:class {position={set(){}};scale={};},
+      rendererReady:true, worldPositionReady:true, isObsOverlay:false, lastMissingChunkRequestAt:0,
+      columnLoadedAt:new Map(), socket:{connected:true,volatile:{emit:name=>sent.push(name)}},
+      unrenderedGuardChunkOrigins:()=>[{x:16,z:0}], stuckLoadedChunkOrigins:()=>[],
+      missingLoadedChunkOrigins:()=>[{x:16,z:0}]
+    });
+    assert.equal(guards.size,expected);
+    assert.deepEqual(sent,['requestMissingChunks']);
+  }
+});
 
 test('rain stays toggleable and only first person attenuates the instanced boxes, once per material', () => {
   const scene = new Scene();
