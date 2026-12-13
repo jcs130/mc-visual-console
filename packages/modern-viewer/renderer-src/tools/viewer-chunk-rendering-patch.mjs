@@ -116,5 +116,22 @@ export function patchViewerChunkRendering(source) {
     'SET_SECTION_DIRTY_BOUNDS',
   );
 
+  // Streaming a forest repeatedly reallocated and re-uploaded the entire
+  // terrain. Grow the opaque pool in bounded steps; keep small blend pools small.
+  out = replaceOnce(out,
+    'for(;t<e;)t+=this.growthIncrementQuads;',
+    'for(;t<e;)t+=this.growthIncrementQuads*(this.blendSort?1:Math.min(3,1+Math.floor(t/this.growthIncrementQuads)));',
+    'BOUNDED_POOL_GROWTH');
+
+  // A single remeshed column bumps layoutVersion for every transparent
+  // section. Preserve the native one-block sort threshold per unchanged slot.
+  out = replaceOnce(out,
+    'this.sectionSlots.set(e,c),a&&v&&this.pendingReplace.set',
+    'this.sectionSlots.set(e,c),c.viewerBlendSorted=false,a&&v&&this.pendingReplace.set',
+    'RESET_BLEND_KEY');
+  out = replaceOnce(out,
+    's.count<2?!1:(this.applyBlendSort(s.start,s.count,t,r,i),this.markIndexDirty',
+    's.count<2||s.viewerBlendSorted&&(t-s.viewerSortX)**2+(r-s.viewerSortY)**2+(i-s.viewerSortZ)**2<1?!1:(this.applyBlendSort(s.start,s.count,t,r,i),s.viewerBlendSorted=true,s.viewerSortX=t,s.viewerSortY=r,s.viewerSortZ=i,this.markIndexDirty',
+    'REUSE_BLEND_SORT');
   return out;
 }

@@ -34,3 +34,29 @@ export function visibleMobBodySection(renderer, entity, position, feetKey) {
   }
   return false;
 }
+
+// Three updates every descendant even when rendering skips a culled group.
+// Only defer hierarchy propagation for ordinary mobs hidden by this camera.
+// Cull tests use the stream position, never these matrices. A reappearing
+// group needs one forced update even with a stationary parent.
+const deferredRoots = new WeakSet();
+export function deferHiddenMobMatrices(group) {
+  if (group.visible || deferredRoots.has(group)) return;
+  const source = group.originalEntity;
+  if (!source || !['mob','hostile','monster','animal','passive'].includes(source.type)
+      || source.name === 'player' || source.isSelf || group.playerObject || group.userData?.renderHints?.localVehicle) return;
+  const update = group.updateMatrixWorld;
+  if (typeof update !== 'function') return;
+  deferredRoots.add(group);
+  let skipped = false;
+  group.updateMatrixWorld = function(force) {
+    if (!this.visible && !this.userData?.renderHints?.localVehicle && !this.userData?._passengerVehicleId
+        && !this.userData?._boatPassengerVehicleId && !this.originalEntity?.passengerIds?.length) {
+      skipped = true;
+      return;
+    }
+    const sync = skipped || force;
+    skipped = false;
+    return update.call(this, sync);
+  };
+}

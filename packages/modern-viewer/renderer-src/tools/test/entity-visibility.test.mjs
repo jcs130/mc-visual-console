@@ -7,7 +7,7 @@ import * as THREE from 'three';
 import { Group } from 'three';
 import { patchRendererEntityVisibility, patchRendererEntityDamage } from '../minecraft-viewer-entity-visibility.mjs';
 import { tintEntityDamage } from '../../src/modern-viewer/entity-hurt-tint.js';
-import { visibleMobBodySection } from '../../src/modern-viewer/mob-section-visibility.js';
+import { visibleMobBodySection, deferHiddenMobMatrices } from '../../src/modern-viewer/mob-section-visibility.js';
 
 const require = createRequire(import.meta.url);
 const native = readFileSync(require.resolve('minecraft-renderer/dist/minecraft-renderer.js'), 'utf8');
@@ -20,7 +20,7 @@ function renderBlock(source) {
   assert.ok(start > 0 && end > start);
   assert.equal(source[end - 1], '}');
   return runInNewContext(`(function(s,t){let r=100,i='test-entity';${source.slice(start, end - 1)}})`,
-    { CortiVisibleMobBodySection: visibleMobBodySection });
+    { CortiVisibleMobBodySection: visibleMobBodySection, CortiDeferHiddenMobMatrices: deferHiddenMobMatrices });
 }
 function fixture() {
   const entity = new Group();
@@ -167,4 +167,32 @@ test('damage tint skips uncolored shader materials and still colors the skin', (
   assert.doesNotThrow(() => method.call({ entities: { '42': parent } }, 42, 1));
   assert.equal(skin.material.color.getHex(), 0xff0000);
   assert.equal(glint.material, shader);
+});
+
+test('culled mob subtrees sleep, catch up on first visible frame and never suspend a mount', () => {
+  const mob = new Group(), child = new Group();
+  mob.originalEntity = { type: 'mob', name: 'cow' };
+  mob.add(child);
+  mob.visible = false;
+  deferHiddenMobMatrices(mob);
+  const fn = mob.updateMatrixWorld;
+  deferHiddenMobMatrices(mob);
+  assert.equal(mob.updateMatrixWorld, fn);
+  mob.position.x = 7;
+  child.position.x = 4;
+  mob.updateMatrixWorld(true);
+  assert.equal(child.matrixWorld.elements[12], 0);
+  mob.visible = true;
+  mob.updateMatrixWorld(false);
+  assert.equal(child.matrixWorld.elements[12], 11);
+  mob.visible = false;
+  mob.originalEntity.passengerIds = [1];
+  mob.position.x = 8;
+  mob.updateMatrixWorld(true);
+  assert.equal(child.matrixWorld.elements[12], 12);
+  const player = new Group();
+  player.originalEntity = {type:'player',name:'player'};
+  player.visible=false;
+  deferHiddenMobMatrices(player);
+  assert.equal(player.updateMatrixWorld, Group.prototype.updateMatrixWorld);
 });

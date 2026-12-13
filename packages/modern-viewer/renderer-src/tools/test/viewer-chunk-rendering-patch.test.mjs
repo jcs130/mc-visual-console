@@ -76,3 +76,33 @@ test('bundled traversal retains visibility and BFS order through remesh, unload 
   compare(0, 32);
   compare(0);
 });
+
+test('an unrelated remesh does not keep sorting clean water quads; fresh geometry and camera movement do', () => {
+  const src = patchViewerChunkRendering(heightFixedRenderer());
+  const start = src.indexOf('reorderSectionBlendIndices(e,t,r,i){');
+  const end = src.indexOf('applyBlendSort(e,t,r,i,s){',start);
+  assert.ok(start > 0 && end > start);
+  const sort = runInNewContext('({' + src.slice(start, end) + '}).reorderSectionBlendIndices');
+  let calls = 0;
+  const slot = { start: 2, count: 4 };
+  const buffer = { sectionSlots: new Map([['water', slot]]), pendingReplace: new Map(),
+    rangeFullyUploaded: () => true, applyBlendSort: () => calls++, markIndexDirty: () => {} };
+  assert.equal(sort.call(buffer, 'water', 0,0,0), true);
+  assert.equal(sort.call(buffer, 'water', .6,0,.6), false);
+  assert.equal(sort.call(buffer, 'water', 1,0,0), true);
+  assert.ok(src.includes('this.sectionSlots.set(e,c),c.viewerBlendSorted=false'));
+  slot.viewerBlendSorted = false;
+  assert.equal(sort.call(buffer, 'water', 1,0,0), true);
+  assert.equal(calls, 3);
+});
+
+test('forest buffers avoid linear reallocations while the blend buffer retains small increments', () => {
+  const src = patchViewerChunkRendering(heightFixedRenderer());
+  const start = src.indexOf('for(;t<e;)t+=');
+  const end = src.indexOf(';', start + 12);
+  const grow = runInNewContext('(function(t,e){' + src.slice(start,end+1) + 'return t})');
+  const pool = { growthIncrementQuads: 128000 };
+  assert.equal(grow.call(pool,128000,128001),384000);
+  assert.equal(grow.call(pool,384000,384001),768000);
+  assert.equal(grow.call({ blendSort:true, growthIncrementQuads:32000 },32000,32001),64000);
+});

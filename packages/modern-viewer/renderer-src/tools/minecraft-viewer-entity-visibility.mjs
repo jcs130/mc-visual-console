@@ -7,9 +7,9 @@ export function patchRendererEntityVisibility(source) {
   if (source.split(before).length !== 2 || source.split(visibility).length !== 2)
     throw Error('minecraft-renderer entity visibility anchor changed');
   const module = fileURLToPath(new URL('../src/modern-viewer/mob-section-visibility.js', import.meta.url));
-  return `import { visibleMobBodySection as CortiVisibleMobBodySection } from ${JSON.stringify(module)};\n`
+  return `import { visibleMobBodySection as CortiVisibleMobBodySection, deferHiddenMobMatrices as CortiDeferHiddenMobMatrices } from ${JSON.stringify(module)};\n`
     + source.replace(before, after).replace(visibility,
-      's.visible=!!((p<r||this.worldRenderer.shouldObjectVisible(s))&&(b||CortiVisibleMobBodySection(this.worldRenderer,s,entityWorldPosition,m)))');
+      's.visible=!!((p<r||this.worldRenderer.shouldObjectVisible(s))&&(b||CortiVisibleMobBodySection(this.worldRenderer,s,entityWorldPosition,m))),CortiDeferHiddenMobMatrices(s)');
 }
 
 /** Retain one untinted baseline across overlapping damage events. */
