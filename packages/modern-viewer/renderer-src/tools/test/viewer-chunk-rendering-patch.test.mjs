@@ -106,3 +106,42 @@ test('forest buffers avoid linear reallocations while the blend buffer retains s
   assert.equal(grow.call(pool,384000,384001),768000);
   assert.equal(grow.call({ blendSort:true, growthIncrementQuads:32000 },32000,32001),64000);
 });
+
+test('only the sprite extrusion canvas requests CPU pixel reads on creation', () => {
+  const src = patchViewerChunkRendering(heightFixedRenderer());
+  const start = src.indexOf('function M4(n,e){');
+  const end = src.indexOf('function I2(n,e,t={})',start);
+  assert.ok(start > 0 && end > start);
+  const calls = [];
+  const canvas = { width:16, height:16, getContext(kind,opts) {
+    calls.push([kind,opts?.willReadFrequently]); return { drawImage(...args) {calls.push(args);} };
+  }};
+  const crop = runInNewContext(src.slice(start,end) + 'M4', { S4: () => canvas });
+  const image = {width:256, height:256};
+  assert.equal(crop({image},{u:0,v:0.5,sizeX:1/16,sizeY:1/16}),canvas);
+  assert.deepEqual(calls,[['2d',true],[image,0,128,16,16,0,0,16,16]]);
+});
+
+test('dense desktop reserve is bounded to one opaque buffer and does not apply to hidden or low memory views', () => {
+  const src = patchViewerChunkRendering(heightFixedRenderer());
+  const start=src.indexOf('getGlobalLegacyBuffer(){');
+  const end=src.indexOf('getGlobalLegacyBlendShaderMaterial(){',start);
+  assert.ok(start>0 && end>start);
+  const size=(deviceMemory,hardwareConcurrency=12,viewDistance=4,visibilityState='visible')=>{
+    const factory=runInNewContext('({' + src.slice(start,end) + '}).getGlobalLegacyBuffer', {
+      navigator:{deviceMemory,hardwareConcurrency}, world:{viewDistance}, document:{visibilityState},
+      h5:class {constructor(m,s,opts){ this.capacity=opts?.initialCapacityQuads; } setRenderOrigin(){} },
+    });
+    const owner={getGlobalLegacyShaderMaterial(){}};
+    const a=factory.call(owner);
+    assert.equal(factory.call(owner),a);
+    return a.capacity;
+  };
+  assert.equal(size(16),1152000);
+  assert.equal(size(32,4),undefined);
+  assert.equal(size(8),undefined);
+  assert.equal(size(undefined),undefined);
+  assert.equal(size(32,12,2),undefined);
+  assert.equal(size(32,12,4,'hidden'),undefined);
+  assert.ok(src.includes('initialCapacityQuads:32e3,growthIncrementQuads:32e3,sortBlend:!0'));
+});

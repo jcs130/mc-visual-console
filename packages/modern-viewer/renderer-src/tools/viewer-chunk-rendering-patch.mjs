@@ -116,6 +116,22 @@ export function patchViewerChunkRendering(source) {
     'SET_SECTION_DIRTY_BOUNDS',
   );
 
+  // The next operation is getImageData for sprite extrusion. Opt in on
+  // first context creation to avoid waiting for the WebGL command queue.
+  out = replaceOnce(out,
+    'v=a.getContext("2d");if(!v)throw new Error("Failed to get 2d context for item texture canvas")',
+    'v=a.getContext("2d",{willReadFrequently:true});if(!v)throw new Error("Failed to get 2d context for item texture canvas")',
+    'ITEM_CPU_READBACK');
+
+  // An 81-column dense scene can grow past 768k quads. On high-memory
+  // desktops reserve one opaque pool at scene start instead of repeatedly
+  // replacing seven WebGL attributes on live frames. Leave small views,
+  // background captures, custom pools and unknown hardware on native sizing.
+  out = replaceOnce(out,
+    'new h5(this.getGlobalLegacyShaderMaterial(),this.scene)',
+    'new h5(this.getGlobalLegacyShaderMaterial(),this.scene,globalThis.navigator?.deviceMemory>=16&&globalThis.navigator?.hardwareConcurrency>=8&&globalThis.world?.viewDistance>=4&&globalThis.document?.visibilityState==="visible"?{initialCapacityQuads:1152e3}:undefined)',
+    'DENSE_SCENE_RESERVE');
+
   // Streaming a forest repeatedly reallocated and re-uploaded the entire
   // terrain. Grow the opaque pool in bounded steps; keep small blend pools small.
   out = replaceOnce(out,
