@@ -58,6 +58,24 @@ export class EntityPositionTimeline {
       this.samples.push({...displayed,at:now-this.delayMs});
       this.playbackAt=now-this.delayMs;this.frameAt=now;
     }
+    if(!reset && !retimed && gap<4 && this.samples.at(-1)===last) {
+      // Bursts can also arrive directly after idle with no stable cadence.
+      // Spread the unplayed group over the remaining presentation window.
+      // Do not move any point past which the camera has already advanced.
+      const rows=this.samples;
+      let start=rows.length;
+      while(start>1 && now-rows[start-1].receivedAt<4 && rows[start-1].at>this.playbackAt)start--;
+      if(start<rows.length && this.frameAt<=rows[start].receivedAt){
+        const anchor=Math.max(rows[start-1].at,this.playbackAt,now-this.delayMs);
+        const count=rows.length-start+1;
+        const step=Math.min(50,(now+60-anchor)/count);
+        if(step>0) {
+          for(let i=start;i<rows.length;i++)rows[i].at=anchor+(i+1-start)*step;
+          at=anchor+count*step;
+          retimed=true;
+        }
+      }
+    }
     if(last && !reset && !retimed && gap===0 && this.samples.at(-1)===last) {
       at=last.at;
       this.samples.pop();
