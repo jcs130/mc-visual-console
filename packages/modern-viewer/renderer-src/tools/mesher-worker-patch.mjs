@@ -173,12 +173,18 @@ export function patchMesherWorker(source) {
   drainTimer = setTimeout(drainDirtySections, 0)
 }
 
-function sectionPriorityDistSq(key: string) {
+function sectionPriority(key: string) {
   const [x, y, z] = key.split(',').map(v => parseInt(v, 10))
   const dx = x + 8 - viewerPos.x
   const dy = y + 8 - viewerPos.y
   const dz = z + 8 - viewerPos.z
-  return dx * dx + dz * dz + dy * dy * 0.25
+  return { key, x, y, z, distance: dx * dx + dz * dz + dy * dy * 0.25 }
+}
+
+function sortedDirtySections() {
+  // Parse each key once per slice. Recompute with the current camera so a
+  // turn can reprioritize unfinished sections without invalidating geometry.
+  return Array.from(dirtySections.keys(), sectionPriority).sort((a, b) => a.distance - b.distance)
 }
 
 function drainDirtySections() {
@@ -186,13 +192,12 @@ function drainDirtySections() {
   if (!world || !allDataReady || dirtySections.size === 0) return
 
   const sliceStart = performance.now()
-  const keys = Array.from(dirtySections.keys()).sort((a, b) => sectionPriorityDistSq(a) - sectionPriorityDistSq(b))
+  const sections = sortedDirtySections()
   let processed = 0
 
-  for (const key of keys) {
+  for (const {key, x, y, z} of sections) {
     if (processed > 0 && performance.now() - sliceStart >= SLICE_BUDGET_MS) break
     processed++
-    const [x, y, z] = key.split(',').map(v => parseInt(v, 10))
     const chunk = world.getColumn(x, z)
     let processTime = 0
     if (chunk?.getSection(new Vec3(x, y, z))) {
