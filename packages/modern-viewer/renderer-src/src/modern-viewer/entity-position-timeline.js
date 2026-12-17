@@ -13,11 +13,11 @@ export class EntityPositionTimeline {
     if(gap<0)return;
     if(!instant && last && ['x','y','z'].every(k=>position[k]===last[k]))return;
     const reset=instant || !last || Math.hypot(position.x-last.x,position.y-last.y,position.z-last.z)>4;
-    let at=now;
+    let at=now,retimed=false;
     if(reset || gap>Math.max(500,this.delayMs*3)){
       this.arrivalGaps.length=0;
       this.delayMs=this.minDelayMs;
-    }else if(gap>0 && gap<=500) {
+    }else if(gap<=500) {
       this.arrivalGaps.push(gap);
       if(this.arrivalGaps.length>24)this.arrivalGaps.shift();
       const sorted=[...this.arrivalGaps].sort((a,b)=>a-b);
@@ -27,12 +27,23 @@ export class EntityPositionTimeline {
       // Only retime buffered snapshots; never predict a new position.
       const gaps=this.arrivalGaps, span=Math.min(gaps.length,8);
       if(span>=2){
-        let sum=0;
-        for(let i=gaps.length-span;i<gaps.length;i++)sum+=gaps[i];
+        let sum=0,regularTicks=0;
+        for(let i=gaps.length-span;i<gaps.length;i++){
+          sum+=gaps[i];
+          if(Math.abs(gaps[i]-50)<=10)regularTicks++;
+        }
         const mean=sum/span;
         const cadence=Math.abs(mean-50)<=10?50:Math.abs(mean-100)<=12?100:0;
         const predicted=last.at+cadence;
-        if(cadence && Math.abs(now-predicted)<=48)at=predicted+(now-predicted)*.12;
+        if(regularTicks>=4 && gap<=180) {
+          // The socket can flush three distinct 20Hz steps in the same ms.
+          // Keep the corner/step between endpoints. Correct phase gradually
+          // and bound added delay below the tween's 100ms completion margin.
+          const next=last.at+50;
+          at=Math.max(now-Math.max(0,this.minDelayMs-40),
+            Math.min(now+60,next+Math.max(-6,Math.min(6,(now-next)*.12))));
+          retimed=at>last.at;
+        }else if(cadence && Math.abs(now-predicted)<=48)at=predicted+(now-predicted)*.12;
       }
     }
     if(reset) {
@@ -47,7 +58,25 @@ export class EntityPositionTimeline {
       this.samples.push({...displayed,at:now-this.delayMs});
       this.playbackAt=now-this.delayMs;this.frameAt=now;
     }
-    if(last && !reset && gap===0 && this.samples.at(-1)===last) {
+    if(!reset && !retimed && gap<4 && this.samples.at(-1)===last) {
+      // Bursts can also arrive directly after idle with no stable cadence.
+      // Spread the unplayed group over the remaining presentation window.
+      // Do not move any point past which the camera has already advanced.
+      const rows=this.samples;
+      let start=rows.length;
+      while(start>1 && now-rows[start-1].receivedAt<4 && rows[start-1].at>this.playbackAt)start--;
+      if(start<rows.length && this.frameAt<=rows[start].receivedAt){
+        const anchor=Math.max(rows[start-1].at,this.playbackAt,now-this.delayMs);
+        const count=rows.length-start+1;
+        const step=Math.min(50,(now+60-anchor)/count);
+        if(step>0) {
+          for(let i=start;i<rows.length;i++)rows[i].at=anchor+(i+1-start)*step;
+          at=anchor+count*step;
+          retimed=true;
+        }
+      }
+    }
+    if(last && !reset && !retimed && gap===0 && this.samples.at(-1)===last) {
       at=last.at;
       this.samples.pop();
     }

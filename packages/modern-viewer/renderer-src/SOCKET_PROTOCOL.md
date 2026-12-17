@@ -143,7 +143,7 @@ const sword = {
 | 事件 | 示例数据 | 来源 |
 | --- | --- | --- |
 | `entityAnimation` | `{ id, animation: 'oneSwing', hand: 'right' }` | 实际挥手/挥砍；副手为 `'left'` |
-| `entityDamage` | `{ id, isSelf: false }` | 实体实际受伤 |
+| `entityDamage` | `{ id, isSelf: boolean }` | 实体实际受伤。仅为本人或已同步身份、位置且有对应音效的实体补本地受击音 |
 | `rangedUse` | `{ kind: 'bow', phase: 'draw', hand: 'right' }` | 实际开始使用弓；`kind` 也支持 crossbow / trident |
 | `rangedUse` | `{ kind: 'bow', phase: 'release', hand: 'right' }` | 放开使用键射出；切换物品则发 `'cancel'` |
 | `digProgress` | `{ x, y, z, stage: 0 }` | 破坏进度 stage 为 0–9；结束发 `{ stage: null }` |
@@ -207,7 +207,7 @@ socket.emit('avatarState', {
 | `worldSoundStop` | `{ name?, category? }`；转发原始 stop_sound。仅 name 停止该声音，仅 category 停止该类别，空对象停止全部；不要把参数缺失当作忽略这个事件 |
 | `musicContext` | 可选 `{ name }`，宿主指定实际场景的原版音乐事件；通常省略，前端按 biome / dimension 选曲并保留播放间隔 |
 | `fishingCatch` | `{ seq, atMs, item, count, position? }`；实际确认的钓获入包事件，item 为上面的统一物品格式，count 为本次获得数量，atMs 为 Unix 毫秒。不能把任意背包增量当作钓获 |
-| `presentationEvent` | 原版 `particle` / `explosion` / `world_event` / `pickup` / `effect` / `cooldown` 或自定义提示事件 |
+| `presentationEvent` | 原版 `particle` / `explosion` / `world_event` / `pickup` / `effect` / `cooldown`，已确认放置 `{kind:"block_place", blockName, position}` 或自定义提示事件。放置事件使用落地方块坐标，不从区块更新、挥手或放置请求推断。爆炸的可选 `soundName` 由本版本音效表或包内名称解析 |
 | `tacticalRoute` | `{ points: [{x,y,z}], goal: {x,y,z} 或 null, status }`，最多 64 点；任务结束发空 points 和 null goal |
 | `tacticalAttack` | `{ id, name, position }`，表示真实发出的攻击指令 |
 | `agentVisualization` | schemaVersion=1，绑定 subject UUID/entityId、epoch/sequence 的公开意图、实际操作、路线/候选、点线面 marker、媒体引用。最多10Hz，3.5秒本地过期清空。 |

@@ -34,7 +34,7 @@ function cortiSoundVariant(variants, random = Math.random()) {
 /** Exact sound types exported from the matching client, never material guesses. */
 function cortiBlockSound(blockName, action, blocks, events) {
   const name = String(blockName || '').replace(/^minecraft:/, '');
-  if (!/^[a-z0-9_]+$/.test(name) || !['step', 'hit', 'break'].includes(action)) return null;
+  if (!/^[a-z0-9_]+$/.test(name) || !['step', 'hit', 'break', 'place'].includes(action)) return null;
   const definition = blocks?.[`minecraft:${name}`];
   const sound = cortiAudioName(definition?.[action]);
   return sound && events?.[sound]?.length ? { name: sound,
@@ -250,6 +250,7 @@ function cortiInstallWorldSound(socket) {
   let context = null;
   let master = null;
   let manifest = null;
+  let manifestEventCount = 0;
   const audioEvidence={requested:0,started:0,failed:0,missing:0,byCategory:{}};
   const missingEvents=new Map();
   let customCatalog = null;
@@ -291,7 +292,7 @@ function cortiInstallWorldSound(socket) {
   const channels = new Map();
   const entities = new Map();
   const buffers = new Map();
-  const recentServerSounds = new Map();
+  const recentServerSounds = new Set();
   const bindings = [];
   const localTimers = new Map();
   const now = () => performance.now();
@@ -333,7 +334,7 @@ function cortiInstallWorldSound(socket) {
   const state = () => ({ available: Boolean(AudioContextClass && (manifest || customCatalog)), unlocked: context?.state === 'running',
     evidence:{...audioEvidence,byCategory:{...audioEvidence.byCategory},missingEvents:[...missingEvents].map(([name,count])=>({name,count}))},
     blockSoundsAvailable: Boolean(blockSounds), musicIncluded: musicIncluded(),
-    manifestEventCount: manifest?.events ? Object.keys(manifest.events).length : 0,
+    manifestEventCount,
     soundEnabled: enabled, musicEnabled, musicSource, volumes: { ...volumes }, voices: voices.size, pendingLocalSounds: localTimers.size,
     customCatalogAvailable: Boolean(customCatalog), customTrackCount: customCatalog?.tracks.length ?? 0,
     catalogError, foregroundAudio: { ...foreground },
@@ -567,7 +568,27 @@ function cortiInstallWorldSound(socket) {
     void resume({ restorePreference: true });
   };
   const validPosition = value => value && ['x', 'y', 'z'].every(key => Number.isFinite(value[key]));
-  const serverKey = event => `${event.name}|${event.entityId ?? ''}`;
+  // A same-material event from a different block (or a different actor) is
+  // not an echo. Each native packet can absorb only one local prediction.
+  const consumeEcho = (event, seenAt) => {
+    const stamp = now();
+    for (const entry of recentServerSounds) {
+      if (stamp - entry.at >= 400) { recentServerSounds.delete(entry); continue; }
+      const sameSound = entry.name === event.name ||
+        (event.name.endsWith('.hurt') && entry.name.startsWith(`${event.name}_`));
+      if (entry.at < seenAt - 100 || !sameSound) continue;
+      if (entry.entityId != null && event.entityId != null) {
+        if (entry.entityId !== event.entityId) continue;
+      } else if (entry.position && (event.position || origin)) {
+        // A level event reports the block corner; the sound may use its center.
+        const a = entry.position, b = event.position ?? origin;
+        if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > (event.position ? 0.9 : 2)) continue;
+      }
+      recentServerSounds.delete(entry);
+      return true;
+    }
+    return false;
+  };
   const play = async (raw, local = false) => {
     const name = cortiAudioName(raw?.name);
     if(name)audioEvidence.requested++;
@@ -598,7 +619,7 @@ function cortiInstallWorldSound(socket) {
       : (variant.attenuationDistance || 16) * Math.max(1, volume);
     if (!volume || (position && origin && Math.hypot(position.x - origin.x, position.y - origin.y, position.z - origin.z) >= maxDistance)) return false;
     if (!local) {
-      recentServerSounds.set(serverKey(event), now());
+      recentServerSounds.add({ name, entityId: event.entityId, position, at: now() });
       if (recentServerSounds.size > 256) recentServerSounds.delete(recentServerSounds.keys().next().value);
     }
     const voice = { id: ++sequence, name, category, streaming: isStream, entityId: event.entityId,
@@ -669,12 +690,26 @@ function cortiInstallWorldSound(socket) {
       if (event.clientBurning && !burning) return;
       if (event.clientWeather && (!weatherState.raining || !Number.isFinite(weatherState.sky)
         || weatherState.sky < 14 || weatherState.precipitation !== 'rain')) return;
-      if ([...recentServerSounds.entries()].some(([key, at]) => key.startsWith(`${event.name}|`) && at >= seenAt - 100 && now() - at < 400)) return;
+      if (event.actor && event.actor !== entities.get(event.entityId)?.name) return;
+      if (consumeEcho(event, seenAt)) return;
       void play(event, true);
     }, 100);
     localTimers.set(timer, event);
   };
-  const localPickup = event => {
+  const localPresentation = event => {
+    if (event?.kind === 'block_place' && validPosition(event.position)) {
+      const sound = cortiBlockSound(event.blockName, 'place', blockSounds, manifest?.events);
+      const { x, y, z } = event.position;
+      if (sound) playLocal({ name: sound.name, category: 'blocks', position: { x: x + 0.5, y: y + 0.5, z: z + 0.5 },
+        volume: (sound.volume + 1) / 2, pitch: sound.pitch * 0.8 });
+      return;
+    }
+    if (event?.kind === 'explosion' && validPosition(event.position)) {
+      const name = cortiAudioName(event.soundName);
+      if (name) playLocal({ name, category: 'blocks', position: event.position, volume: 4,
+        pitch: 0.7 * (1 + (Math.random() - Math.random()) * 0.2) });
+      return;
+    }
     if (event?.kind === 'world_event') {
       const effectId = Number.isInteger(event.effectId) ? event.effectId : event.id;
       const stationSound = cortiWorkstationLevelSounds[effectId];
@@ -788,7 +823,7 @@ function cortiInstallWorldSound(socket) {
     if (!Number.isSafeInteger(packet?.id)) return;
     if (packet.delete) { entities.delete(packet.id); for (const voice of [...voices.values()]) if (voice.entityId === packet.id) stopVoice(voice); }
     else if (validPosition(packet.pos)) {
-      entities.set(packet.id, { ...packet.pos });
+      entities.set(packet.id, { ...packet.pos, name: packet.name ?? entities.get(packet.id)?.name });
       for (const voice of voices.values()) if (voice.entityId === packet.id && voice.panner) setSpatialPosition(voice.panner, packet.pos);
     }
   };
@@ -872,7 +907,22 @@ function cortiInstallWorldSound(socket) {
   on('combatFeedback', packet => {
     if (packet?.critical === true) playLocal({ name: 'entity.player.attack.crit', category: 'players', position: null, volume: 1, pitch: 1 });
   });
-  on('presentationEvent', localPickup); on('viewerReset', reset);
+  // The damage packet, unlike an attempted swing, proves an actual hurt event.
+  // A hidden or unknown actor must not acquire a sound identity from a guess.
+  on('entityDamage', event => {
+    if (!Number.isSafeInteger(event?.id)) return;
+    const actor = entities.get(event.id);
+    const type = event.isSelf === true ? 'player' : actor?.name;
+    if (!/^[a-z0-9_]+$/.test(type ?? '')) return;
+    const name = `entity.${type}.hurt`;
+    if (!manifest?.events?.[name]?.length) return;
+    const category = type === 'player' ? 'players' :
+      /^(?:zombie|skeleton|wither_skeleton|creeper|spider|cave_spider|drowned|husk|witch|pillager|enderman|slime|blaze|stray|phantom|bogged|warden)$/.test(type)
+        ? 'hostile' : 'neutral';
+    playLocal({ name, category, position: actor ?? origin, entityId: event.id,
+      actor: event.isSelf ? undefined : type, volume: 1, pitch: 1 });
+  });
+  on('presentationEvent', localPresentation); on('viewerReset', reset);
   on('svcVoiceAvailable', available => {
     if (typeof available !== 'boolean') return;
     svcAvailable = available;
@@ -1002,6 +1052,7 @@ function cortiInstallWorldSound(socket) {
     if (value?.minecraftVersion === cortiAudioMinecraftVersion && value.events && /^[a-f0-9]{40}$/.test(value.assetIndexSha1 || '')
       && /^[a-f0-9]{40}$/.test(value.soundsJsonSha1 || '')) {
       manifest = value;
+      manifestEventCount = Object.keys(value.events).length;
       void reloadCatalog();
       // Ask Web Audio to restore an explicit choice after reload. The browser
       // can still require a gesture; the sound controls show it while suspended.

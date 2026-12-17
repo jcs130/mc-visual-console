@@ -333,7 +333,11 @@ function refreshChunkLoadingGuards() {
   const minY = Number.isFinite(bounds?.minY) ? bounds.minY : -64;
   const height = Number.isFinite(bounds?.worldHeight) ? bounds.worldHeight : 384;
   const wanted = new Set();
-  for (const { x, z } of unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionObjects, world.chunkMeshManager?.legacyCullSections)) {
+  // Pending columns span the entire world height. In first person they look
+  // like opaque towers on the skyline. Skip only the meshes, never repair.
+  const guardOrigins = isFirstPersonView && !showChunkDiagnostics ? [] :
+    unrenderedGuardChunkOrigins(latestPosition.pos, renderDistance, world.loadedChunks, world.finishedChunks, world.sectionObjects, world.chunkMeshManager?.legacyCullSections);
+  for (const { x, z } of guardOrigins) {
     const key = `${x},${z}`;
     wanted.add(key);
     let mesh = chunkLoadingGuards.get(key);
@@ -833,7 +837,7 @@ const socket = io({
   reconnectionDelayMax: 3_000,
   transports: ["websocket", "polling"],
 });
-if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout, () => godViewController?.getState());
+if (!isPhotoView && !isObsOverlay && queryValue("blueprint") !== "0") installBlueprintPanel(socket, viewerLayout, () => godViewController?.getState(), isFirstPersonView);
 const showAgentVlm = queryValue("agentVlm") === "1";
 const hideAgentVlm = queryValue("agentVlm") === "0";
 installAgentViewGallery({document,window,socket,hidden:isPhotoView || (isObsOverlay && !showAgentVlm),
@@ -3639,7 +3643,7 @@ function applyServerTime() {
 
 function applyServerWeather() {
   if (!rendererReady) return;
-  applySceneWeather(viewer?.backend?.backendMethods, sceneSettings, pendingWeather);
+  applySceneWeather(viewer?.backend?.backendMethods, sceneSettings, pendingWeather, isFirstPersonView ? globalThis.world?.scene : undefined);
 }
 
 function maybeApplyPaintingEntity(entity) {

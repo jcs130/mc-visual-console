@@ -3,6 +3,53 @@ import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {EntityPositionTimeline} from '../../src/modern-viewer/entity-position-timeline.js';
 import {patchRendererMovement} from '../minecraft-viewer-movement-patch.mjs';
+test('bursts after idle retain a short staircase even with no prior cadence',()=>{
+  for(const [delay,options] of [[80,{maxDelayMs:160,reserveMs:25}],[150,{}]]){
+    const track=new EntityPositionTimeline(delay,options);
+    track.push({x:0,y:64,z:0},0,{instant:true});
+    let last=track.sample(900),peak=0;
+    const packets=[1000,1000,1195,1195.1,1195.2,1661,1661,1661.1,1661.3];
+    let next=0;
+    for(let i=0;i<75;i++){
+      const time=970+i*1000/60;
+      while(next<packets.length && packets[next]<=time){
+        track.push({x:(next+1)*.16,y:64+Math.min(1,Math.max(0,next-1)*.34),z:0},packets[next++],{from:last});
+      }
+      const p=track.sample(time);
+      assert.ok(p.x>=last.x && p.x<=next*.16);
+      peak=Math.max(peak,p.x-last.x);
+      last=p;
+    }
+    assert.ok(peak<.095,'max burst step '+peak);
+    assert.equal(last.x,9*.16);
+  }
+});
+test('20Hz first-person and observer walking absorb delayed three-packet flushes without bursting or predicting',()=>{
+  // Motion envelopes include coalesced socket events on the same clock tick.
+  // Only use synthetic positions; the received path contains a right angle.
+  for(const [delay,options] of [[80,{maxDelayMs:160,reserveMs:25}],[150,{}]]){
+    const track=new EntityPositionTimeline(delay,options);
+    const packets=Array.from({length:51},(_,i)=>{
+      const t=i>=20 && i<=22 ? 1104 : i===27 ? 1400.05 : i===28 ? 1400.1 : i*50;
+      return {t, x:Math.min(i,21)*.22,y:64,z:Math.max(0,i-21)*.22};
+    });
+    let last,peak=0,cornerError=Infinity;
+    for(let i=0;i<180;i++){
+      const time=i*1000/60;
+      while(packets.length && packets[0].t<=time){
+        const p=packets.shift();track.push(p,p.t,{from:last});
+      }
+      const p=track.sample(time);
+      if(last)peak=Math.max(peak,Math.hypot(p.x-last.x,p.z-last.z));
+      cornerError=Math.min(cornerError,Math.hypot(p.x-21*.22,p.z));
+      assert.ok(!packets.length||p.x+p.z<packets[0].x+packets[0].z);
+      last=p;
+    }
+    assert.ok(peak < .10,'no sub-frame multi-block skips, peak step='+peak);
+    assert.ok(cornerError<.05,'the intermediate turn was not dropped');
+    assert.ok(Math.abs(last.z-29*.22)<1e-6,'settled at the actual stop');
+  }
+});
 for (const [mode, delay, options] of [
   ['first-person', 80, { maxDelayMs:160, reserveMs:25 }],
   ['third-person and dungeon follow', 150, {}],

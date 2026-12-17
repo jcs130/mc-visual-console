@@ -30,7 +30,7 @@ export function inspectSite(site) {
 
 // A single instanced pass across all floors. The real world's depth buffer occludes
 // the overlay. No picking, scene lights, shadow maps or changes to the voxel data.
-export function createSiteOverlay(site, mode = 'all') {
+export function createSiteOverlay(site, mode = 'all', firstPerson = false) {
   const report = inspectSite(site);
   if (!report || mode === 'off') return null;
   const codes = mode === 'all' ? '+-!x' : '-!x';
@@ -41,23 +41,29 @@ export function createSiteOverlay(site, mode = 'all') {
   geometry.setAttribute('fillAlpha', new InstancedBufferAttribute(density, 1));
   const material = new ShaderMaterial({
     transparent: true, depthTest: true, depthWrite: false, toneMapped: false,
+    uniforms: { localView: { value: firstPerson ? 1 : 0 } },
     vertexShader: `
+      uniform float localView;
+      varying float distanceFade;
       attribute float fillAlpha;
       varying vec2 cellUv;
       varying vec4 tint;
       void main() {
         cellUv = uv;
         tint = vec4(instanceColor, fillAlpha);
-        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        vec4 mv = modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+        distanceFade = 1.0 - localView * smoothstep(8.0, 17.0, length(mv.xyz));
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
+      varying float distanceFade;
       varying vec2 cellUv;
       varying vec4 tint;
       void main() {
         vec2 d = min(cellUv, 1.0 - cellUv) / max(fwidth(cellUv), vec2(0.0001));
         float edge = 1.0 - smoothstep(0.25, 1.4, min(d.x, d.y));
         float alpha = mix(tint.a, tint.a < 0.05 ? 0.30 : 0.88, edge);
-        gl_FragColor = vec4(tint.rgb, alpha);
+        gl_FragColor = vec4(tint.rgb, alpha * distanceFade);
         #include <colorspace_fragment>
       }`,
   });
@@ -83,9 +89,9 @@ export function createSiteOverlay(site, mode = 'all') {
   return mesh;
 }
 
-export function attachSiteOverlay(origin, site, mode) {
+export function attachSiteOverlay(origin, site, mode, firstPerson = false) {
   if (!origin?.addAndTrack) return;
-  const mesh = createSiteOverlay(site, mode);
+  const mesh = createSiteOverlay(site, mode, firstPerson);
   if (!mesh) return;
   origin.addAndTrack(mesh);
   // SceneOrigin proxies position.set and subtracts the floating origin itself.
@@ -98,7 +104,7 @@ export function attachSiteOverlay(origin, site, mode) {
   };
 }
 
-export function installBlueprintPanel(socket, layout, godState = () => null) {
+export function installBlueprintPanel(socket, layout, godState = () => null, firstPerson = false) {
   function node(parent, tag, text = '') {
     const el = document.createElement(tag);
     el.textContent = text;
@@ -154,7 +160,7 @@ export function installBlueprintPanel(socket, layout, godState = () => null) {
     }
     toggle.textContent = labels[mode];
     attached = origin;
-    detach = attachSiteOverlay(origin, next, mode);
+    detach = attachSiteOverlay(origin, next, mode, firstPerson);
   }
   toggle.onclick = () => {
     mode = mode === 'all' ? 'diff' : mode === 'diff' ? 'off' : 'all';

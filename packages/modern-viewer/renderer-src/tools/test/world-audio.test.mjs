@@ -12,6 +12,8 @@ const sampleManifest = () => ({ minecraftVersion: '1.20.6', assetIndexSha1: 'a'.
   'entity.fishing_bobber.retrieve': [variant('retrieve', { pitch: 2.4 })],
   'entity.item.pickup': [variant('pickup')], 'entity.experience_orb.pickup': [variant('xp')],
   'entity.zombie.hurt': [variant('zombie')], 'block.stone.step': [variant('step')],
+  'entity.player.hurt': [variant('hurt')], 'block.stone.place': [variant('placement')],
+  'entity.generic.explode': [variant('boom')],
   'block.stone.hit': [variant('hit')], 'entity.generic.eat': [variant('eat')], 'entity.generic.drink': [variant('drink')],
   'entity.player.attack.nodamage': [variant('swing')], 'entity.player.attack.crit': [variant('crit')],
   'block.stone.break': [variant('break')], 'weather.rain': [variant('rain')],
@@ -112,7 +114,7 @@ function fixture(options = {}) {
       if (url.endsWith('custom-bgm.json')) return options.customFetch ? options.customFetch()
         : { ok: Boolean(options.customCatalog), json: async () => options.customCatalog };
       return { ok: true, json: async () => url.endsWith('block-sounds.json')
-      ? { schemaVersion: 1, minecraftVersion: options.version ?? '1.20.6', blocks: { 'minecraft:stone': { step: 'minecraft:block.stone.step', hit: 'minecraft:block.stone.hit', break: 'minecraft:block.stone.break', volume: 1, pitch: 1 } } }
+      ? { schemaVersion: 1, minecraftVersion: options.version ?? '1.20.6', blocks: { 'minecraft:stone': { step: 'minecraft:block.stone.step', hit: 'minecraft:block.stone.hit', break: 'minecraft:block.stone.break', place: 'minecraft:block.stone.place', volume: 1, pitch: 1 } } }
       : options.manifest ?? sampleManifest(), arrayBuffer: async () => {
         if (options.failSoundFetch) throw Error('local test failed audio read'); return new ArrayBuffer(1);
       } }; },
@@ -557,6 +559,63 @@ test('packet-paced mining plays a short dig and verified break once, even with a
     view.close();
   }
 });
+test('only confirmed block placement plays its exact material and each native echo matches one location', async () => {
+  for (const rawFirst of [true, false]) {
+    const view = fixture(); await view.ready(); await view.unlock();
+    const position = { x: 0, y: 64, z: -1 };
+    const placed = (x, blockName = 'stone') => view.socket.emit('presentationEvent',
+      { kind: 'block_place', blockName, position: { ...position, x } });
+    const raw = () => view.socket.emit('worldSound', { name: 'block.stone.place', category: 'blocks', position });
+    view.socket.emit('blockUpdate', { pos: position, stateId: 1 });
+    placed(1, 'unknown');
+    if (rawFirst) raw();
+    placed(0); placed(1);
+    if (!rawFirst) raw();
+    await view.advance(100);
+    assert.equal(view.starts.length, 2);
+    assert.equal(view.panners[1].positionX.value, 1.5);
+    assert.equal(view.starts[1].playbackRate.value, 0.8);
+    assert.ok(view.requests.includes('/sounds/placement.ogg'));
+    view.close();
+  }
+});
+
+test('actual hurt events select existing actor sounds, never reusing deleted actors or duplicating real packets', async () => {
+  const view = fixture(); await view.ready(); await view.unlock();
+  const pos = { x: 1, y: 64, z: 4 };
+  view.socket.emit('entity', { id: 8, name: 'zombie', pos });
+  view.socket.emit('entityMoved', { id: 8, pos: { ...pos, x: 2 } });
+  view.socket.emit('entityDamage', { id: 8 });
+  view.socket.emit('entityDamage', { id: 9 });
+  view.socket.emit('entityDamage', { id: 1, isSelf: true });
+  view.socket.emit('worldSound', { name: 'entity.player.hurt', entityId: 1, position: pos });
+  await view.advance(100);
+  assert.equal(view.starts.length, 2);
+  assert.ok(view.requests.includes('/sounds/zombie.ogg'));
+  assert.equal(view.panners[1].positionX.value, 2);
+  view.socket.emit('entity', { id: 8, delete: true });
+  view.socket.emit('entityDamage', { id: 8 });
+  await view.advance(100);
+  assert.equal(view.starts.length, 2);
+  view.close();
+});
+
+test('explosion uses only the packet sound and cancels on reset', async () => {
+  const view = fixture(); await view.ready(); await view.unlock();
+  const event = { kind: 'explosion', position: { x: 3, y: 64, z: -1 } };
+  view.socket.emit('presentationEvent', event);
+  event.soundName = 'minecraft:entity.generic.explode';
+  view.socket.emit('presentationEvent', event);
+  await view.advance(100);
+  assert.equal(view.starts.length, 1);
+  assert.ok(view.requests.includes('/sounds/boom.ogg'));
+  view.socket.emit('presentationEvent', event);
+  view.socket.emit('viewerReset');
+  await view.advance(100);
+  assert.equal(view.starts.length, 1);
+  view.close();
+});
+
 test('missing local audio reports a sanitized playback error instead of silent success', async () => {
   const view = fixture({ failSoundFetch: true }); await view.ready(); await view.unlock();
   assert.equal(await view.api.play({ name: 'entity.item.pickup' }), false);
