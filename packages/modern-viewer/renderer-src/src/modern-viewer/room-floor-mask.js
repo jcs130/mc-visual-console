@@ -16,6 +16,8 @@ export class RoomFloorMask {
     this.clearance = clearance;
     this.signature = null;
     this.current = null;
+    this.lastValidSectionSeeds = [];
+    this.lastValidOrigin = null;
     this.rebuilds = 0;
     this.data = new Uint8Array(width * width * 2);
     this.visited = new Uint8Array(width * width);
@@ -36,9 +38,23 @@ export class RoomFloorMask {
     const data = this.data, visited = this.visited, queue = this.queue;
     data.fill(0); visited.fill(0);
     const seed = extent + extent * width;
+    const sectionSeedMap = new Map();
+    const recordSectionSeed = (wx, floorY, wz) => {
+      const topOffset = Math.min(this.clearance - 0.1, 1.8);
+      for (const sy of [floorY + 0.5, floorY + topOffset]) {
+        const sk = `${Math.floor(wx / 16) * 16},${Math.floor(sy / 16) * 16},${Math.floor(wz / 16) * 16}`;
+        if (!sectionSeedMap.has(sk)) {
+          sectionSeedMap.set(sk, { x: wx + 0.5, y: sy, z: wz + 0.5 });
+        }
+      }
+    };
     const mark = (index, floorY, boundary = false) => {
       data[index * 2] = boundary ? 128 : 255;
       data[index * 2 + 1] = floorY - y + 128;
+      if (!boundary) {
+        const lx = index % width, lz = Math.floor(index / width);
+        recordSectionSeed(origin.x + lx, floorY, origin.z + lz);
+      }
     };
     // Jumping/falling does not establish a floor. Search just two cells down;
     // no unsupported seed in unloaded chunks or the sky.
@@ -97,7 +113,21 @@ export class RoomFloorMask {
     }
     this.signature = signature;
     this.rebuilds++;
-    this.current = { origin, baseY: y, width, data, openCells: count, boundaryCells,
+    let sectionSeeds = [...sectionSeedMap.values()];
+    if (sectionSeeds.length > 0) {
+      this.lastValidSectionSeeds = sectionSeeds;
+      this.lastValidOrigin = { x, y, z };
+    } else if (
+      this.lastValidOrigin
+      && Math.hypot(x - this.lastValidOrigin.x, z - this.lastValidOrigin.z) <= 8
+      && Math.abs(y - this.lastValidOrigin.y) <= 6
+    ) {
+      sectionSeeds = this.lastValidSectionSeeds;
+    } else {
+      this.lastValidSectionSeeds = [];
+      this.lastValidOrigin = null;
+    }
+    this.current = { origin, baseY: y, width, data, openCells: count, boundaryCells, sectionSeeds,
       durationMs: Math.round((performance.now() - startedAt) * 100) / 100,
       contains(position) {
         const lx = Math.floor(position.x) - origin.x, lz = Math.floor(position.z) - origin.z;

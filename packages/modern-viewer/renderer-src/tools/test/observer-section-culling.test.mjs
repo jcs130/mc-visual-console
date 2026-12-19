@@ -170,3 +170,65 @@ test('re-enabling culling in the same camera section restores occlusion', () => 
   assert.equal(cull.update(params).has('64,0,0'), false);
   controller.dispose();
 });
+
+test('trial tower multi-quadrant room seeds, 4-chunk corner neighbors and temporarily unmeshed room sections prevent mob flicker', () => {
+  const cull = new SectionOcclusionCull();
+  const camera = new PerspectiveCamera(48, 16 / 9, 0.1, 1000);
+  // Exterior dungeon camera is outside the Trial Tower outer wall (-608,48,-320 is solid rock wall with mask=0)
+  camera.position.set(-620, 62, -320);
+  camera.updateMatrixWorld(true);
+  let roomSeed = null;
+  const manager = {
+    sectionOcclusionCull: cull,
+    worldRenderer: { camera, sceneOrigin: { toWorldX: x => x, toWorldY: y => y, toWorldZ: z => z } },
+    markCullDirty() {},
+    updateCullDirtyFromCamera() {},
+  };
+  const controller = installObserverSectionCulling(manager, () => roomSeed);
+  cull.registerSection('-624,48,-320', open, -616, 56, -312);
+  // Register outer tower rock wall (-608,48,-320 and -608,48,-304) with visibilitySet = 0
+  cull.registerSection('-608,48,-320', 0, -600, 56, -312);
+  cull.registerSection('-608,48,-304', 0, -600, 56, -296);
+  // Register interior quadrants of Trial Tower floor around (-592, 48, -304)
+  cull.registerSection('-592,48,-320', open, -584, 56, -312);
+  cull.registerSection('-592,48,-304', open, -584, 56, -296);
+  // Distant sealed room outside Trial Tower must stay culled:
+  cull.registerSection('-544,48,-304', 0, -536, 56, -296);
+  cull.registerSection('-528,48,-304', open, -520, 56, -296);
+
+  const params = {
+    smartCull: true,
+    cameraWorldX: -620,
+    cameraWorldY: 62,
+    cameraWorldZ: -320,
+    viewDistance: 6,
+    sectionHeight: 16,
+    worldMinY: -64,
+    worldMaxY: 320,
+  };
+
+  // 1) Right after teleport, primary room section (-608,48,-320 -> room at -595,35,-300 -> -608,32,-304) is not yet registered:
+  roomSeed = { x: -595, y: 35, z: -300 };
+  const unreceived = cull.update(params);
+  assert.equal(controller.diagnostics.mode, 'unreceived-room');
+  assert.equal(unreceived.has('-592,48,-304'), true, 'unmeshed room section after teleport does not cull room mobs from solid-rock exterior camera');
+
+  // 2) Once room quadrants register, standing near the 4-chunk corner (-592.4, 49.0, -304.4) + multi-section roomMask seeds keep all tower quadrants visible:
+  cull.registerSection('-608,48,-320', 0, -600, 56, -312);
+  roomSeed = {
+    primary: { x: -592.4, y: 49.0, z: -304.4 }, // inside (-608,48,-320) near 4-chunk corner (-592,-304)
+    extra: [{ x: -584, y: 49.0, z: -296 }],
+  };
+  const visible = cull.update(params);
+  assert.equal(controller.diagnostics.mode, 'camera-and-room');
+  assert.equal(visible.has('-592,48,-304'), true, 'diagonal 4-chunk corner + room section seeds keep mobs across quadrant seam visible');
+  assert.equal(visible.has('-592,48,-320'), true, 'adjacent quadrant mobs stay visible');
+  assert.equal(visible.has('-528,48,-304'), false, 'distant sealed terrain remains culled');
+
+  // 3) Clearing roomSeed back to single-camera mode invalidates upstream lastCameraKey cleanly:
+  roomSeed = null;
+  const exteriorOnly = cull.update(params);
+  assert.equal(controller.diagnostics.mode, 'camera');
+  assert.equal(exteriorOnly.has('-592,48,-304'), false, 'single solid-rock camera culls sealed interior once reveal is off');
+  controller.dispose();
+});
