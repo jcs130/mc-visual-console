@@ -1520,7 +1520,13 @@ function applyPosition(instant = false, animatedFrame = false) {
         viewer.updateCamera(resolvedTarget?.position || pos, orbitYaw, orbitPitch, { instant: true });
         applyOrbitCameraOffset();
       }
-      scheduleDungeonOcclusionCheck();
+      if (latestPosition.teleport) {
+        cancelDungeonOcclusionCheck();
+        dungeonOcclusionLastCheckAt = performance.now();
+        runDungeonOcclusionCheck();
+      } else {
+        scheduleDungeonOcclusionCheck();
+      }
     }
   } else {
     viewer.updateCamera(
@@ -6203,9 +6209,17 @@ function refreshSceneQuality(quality) {
   // Protect every view at the actual draw boundary, not just the 1s sampler.
   if (!observerSectionCulling && world?.chunkMeshManager) {
     observerSectionCulling = installObserverSectionCulling(world.chunkMeshManager, () => {
+      if (!usesWorldAvatar || isGodView) return null;
       const region = dungeonUpperCutawayRegion;
-      return region?.roomMask?.contains(region.center) && dungeonVisibilityUniforms.u_lanternReveal.value > 0
-        ? { ...region.center, y: region.center.y + 1 } : null;
+      const revealActive = dungeonOcclusionState.active || dungeonVisibilityUniforms.u_lanternReveal.value > 0;
+      if (!revealActive) return null;
+      const center = region?.center ?? resolveObserverTargetPosition()?.position ?? latestPosition?.pos;
+      if (!center) return null;
+      const primary = { x: center.x, y: center.y + 1, z: center.z };
+      const maxDist = (region?.radius ?? 24) + 16;
+      const maskSeeds = region?.roomMask?.sectionSeeds ?? dungeonFloorMask?.lastValidSectionSeeds ?? [];
+      const extra = maskSeeds.filter(s => Math.hypot(s.x - center.x, s.z - center.z) <= maxDist && Math.abs(s.y - center.y) <= 16);
+      return extra.length > 0 ? { primary, extra } : primary;
     });
   }
   const p = displayCameraWorldPosition(world) ?? world?.cameraWorldPos, height = world?.getSectionHeight?.() ?? 16;
