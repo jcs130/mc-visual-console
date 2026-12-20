@@ -178,6 +178,41 @@ export class PaperYsmAnimation {
       for(const track of row.tracks)if(track.valid)applyChannel(bone,initial,track.channel,track.vector,additiveRotation);
     }
   }
+  // Body packets are usually 150ms apart. A single bob, coast tick or
+  // brush against the bed must not reverse an in-flight 220ms root blend.
+  // This selects a visual clip only. Never filter physics, look or camera.
+  waterClip(m, pose, requested, now, restricted) {
+    const prior=this.waterPose;
+    const explicit=pose==='swimming' || pose===3;
+    const wet=m.inWater===true && m.onGround===false;
+    if(restricted || m.riding===true || m.flying===true || pose==='fall_flying' || pose==='spin_attack'
+      || m.waterSource!=='same_connection_body' || typeof m.inWater!=='boolean' || typeof m.onGround!=='boolean'
+      || (!m.inWater && m.onGround)) {
+      this.waterPose=null;
+      return requested;
+    }
+    const current=prior && now>=prior.at && now-prior.at<600 ? prior : null;
+    if(explicit || wet) {
+      const speed=m.horizontalSpeed??0;
+      const moving=explicit || !this.main.animations?.swim_stand ||
+        speed > (current?.clip === 'swim' ? .12 : current?.clip === 'swim_stand' ? .30 : .2);
+      requested=moving?'swim':'swim_stand';
+    } else if(!current) return requested;
+    const next=current??{clip:requested,pending:null};
+    next.at=now;
+    if(explicit || requested===next.clip) {
+      next.clip=requested;
+      next.pending=null;
+    } else if(next.pending!==requested) {
+      next.pending=requested;
+      next.since=now;
+    } else if(now-next.since>=190) {
+      next.clip=requested;
+      next.pending=null;
+    }
+    this.waterPose=next;
+    return next.clip;
+  }
   apply(state,now) {
     const previous=this.waterTransition?.lastPose;
     let shieldFallback=null;
@@ -191,6 +226,7 @@ export class PaperYsmAnimation {
       pose==='swimming'?'swim':m.flying===true?'fly':m.inWater===true&&m.onGround===false?
         (speed>.2?'swim':this.main.animations?.swim_stand?'swim_stand':'swim'):
         m.onGround===false?'jump':m.crouching===true?(this.moving?'sneak':'sneaking'):this.moving?(m.sprinting===true?'run':'walk'):'idle';
+    base=this.waterClip(m,pose,base,now,restricted);
     if(this.selectBase)base=this.selectBase(m,base);
     const seated=!restricted && m.riding===true;
     const seatClip=seated?passengerClip(this.main,m.vehicleType):undefined;

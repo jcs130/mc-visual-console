@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCompanionCombat } from '../../src/modern-viewer/companion-combat.js';
+import { ModernViewerMaids } from '../../src/modern-viewer/paper-maids.js';
+
+const actor = { uuid:'00000000-0000-4000-8000-000000000011', entityId:11, position:{x:1,y:65,z:2} };
+const target = { uuid:'00000000-0000-4000-8000-000000000012', entityId:12, position:{x:6,y:65,z:4} };
+const sample = { kind:'combat', source:'companion', eventId:'00000000-0000-4000-8000-000000000013',
+  occurredAt:10000, world:'minecraft:overworld', dimension:'overworld', actor, target, action:'cast', effect:'hit' };
+
+function fixture() {
+  const actors=new Map([actor,target].map(row=>[row.entityId,{id:row.entityId,uuid:row.uuid,pos:row.position}]));
+  const swings=[], bursts=[];
+  const instance=createCompanionCombat({entity:id=>actors.get(id),dimension:()=>'overworld',
+    swing:e=>swings.push(e),burst:e=>bursts.push(e),clock:()=>10000});
+  return {actors,swings,bursts,...instance};
+}
+
+test('observed cast plays once on the sender, with a bounded trail and a hit at the target',()=>{
+  const f=fixture();
+  assert.equal(f.handle(sample),true);
+  assert.equal(f.handle(sample),false);
+  assert.equal(f.swings.length,1);
+  assert.equal(f.swings[0].id,actor.entityId);
+  assert.equal(f.bursts[0].position.x,actor.position.x);
+  assert.equal(f.bursts.at(-1).position.x,target.position.x);
+  assert.ok(f.bursts.length>2 && f.bursts.length<=18);
+  assert.ok(f.bursts.every(v=>v.name==='enchant'));
+  f.clear();
+  assert.equal(f.handle({...sample,action:'melee'}),true);
+  assert.equal(f.bursts.at(-1).name,'crit');
+});
+test('a hidden or recycled target never discloses an old endpoint',()=>{
+  const f=fixture();
+  f.actors.get(12).uuid=actor.uuid;
+  assert.equal(f.handle({...sample,effect:'heal'}),true);
+  assert.equal(f.bursts.length,1);
+  assert.equal(f.bursts[0].name,'heal');
+  f.clear();
+  assert.equal(f.handle({...sample,action:'ranged',target:undefined}),true);
+  assert.equal(f.bursts.length,2);
+});
+test('late, fake, other-world and self actions cannot move an unrelated actor',()=>{
+  const f=fixture();
+  for(const patch of [{world:'minecraft:world_new'},{occurredAt:5000},{dimension:'the_end'},{action:'fake'},
+    {actor:undefined},{kind:'skill'},{source:'ambient'}]) assert.equal(f.handle({...sample,...patch}),false);
+  f.actors.get(11).isSelf=true;
+  assert.equal(f.handle(sample),false);
+  f.actors.get(11).isSelf=false;
+  f.actors.get(11).uuid=target.uuid;
+  assert.equal(f.handle(sample),false);
+  assert.equal(f.swings.length+f.bursts.length,0);
+});
+test('companion actions bind to a single incarnation and expire, including offhand and both event orders',()=>{
+  const e={id:11,uuid:actor.uuid};
+  const manager=new ModernViewerMaids({entity:()=>e});
+  const row={schemaVersion:1,uuid:e.uuid,entityId:e.id};
+  manager.state(row);
+  const event={animation:'oneSwing',id:11,hand:'left'};
+  assert.ok(manager.action(event,0));
+  const first=manager.swingFor(e.uuid,e,20);
+  assert.equal(first.hand,'offhand');
+  manager.action({...event,uuid:e.uuid},80);
+  assert.equal(manager.swingFor(e.uuid,e,90).sequence,first.sequence);
+  assert.equal(manager.swingFor(e.uuid,e,500),undefined);
+  assert.ok(manager.action({...event,uuid:e.uuid},600));
+  manager.action(event,680);
+  assert.equal(manager.swingFor(e.uuid,e,700).ageSeconds,.1);
+  manager.remove(e.uuid);manager.state(row);
+  assert.equal(manager.swingFor(e.uuid,e,730),undefined);
+  e.bodyState={canAct:false};
+  assert.equal(manager.action(event,800),false);
+  manager.clear();
+});

@@ -72,8 +72,36 @@ export class ModernViewerMaids {
     this.pending = new Map();
     this.failures = new Map();
     this.motion = new Map();
+    this.swings = new Map();
+    this.swingSequence = 0;
     this.nametags = new WeakMap();
     this.sequence = 0;
+  }
+
+  action(event, now = this.clock()) {
+    if (event?.animation !== 'oneSwing' || event.isSelf || event.id == null) return false;
+    const entity = this.entity(event.id);
+    const uuid = entity?.uuid?.toLowerCase(), row = this.states.get(uuid);
+    if (!row || entity.isValid === false || entity.bodyState?.canAct === false ||
+        String(entity.id) !== String(event.id) || (event.uuid && event.uuid !== uuid) ||
+        (Number.isSafeInteger(row.entityId) && row.entityId !== entity.id)) return false;
+    const prior = this.swings.get(uuid);
+    // A native swing and its hit notification can arrive in either order.
+    if (prior?.id === entity.id && now - prior.at < 180) return true;
+    this.swings.set(uuid, { id: entity.id, hand: event.hand === 'left' ? 'offhand' : 'mainhand',
+      at: now, sequence: ++this.swingSequence });
+    return true;
+  }
+
+  swingFor(uuid, entity, now) {
+    const swing = this.swings.get(uuid);
+    if (!swing) return;
+    const ageSeconds = Math.max(0, now - swing.at) / 1000;
+    if (swing.id !== entity.id || entity.bodyState?.canAct === false || ageSeconds >= .5) {
+      this.swings.delete(uuid);
+      return;
+    }
+    return { hand: swing.hand, sequence: swing.sequence, ageSeconds };
   }
 
   state(row) {
@@ -97,12 +125,14 @@ export class ModernViewerMaids {
     this.pending.delete(key);
     this.failures.delete(key);
     this.states.delete(key);
+    this.swings.delete(key);
     this.motion.delete(key);
   }
 
   clear() {
     for (const uuid of this.states.keys()) this.unmount(uuid);
     this.states.clear();
+    this.swings.clear();
     for (const uuid of this.detached.keys()) this.unmount(uuid);
     for (const [part, original] of this.armor) part.visible = original.visible;
     this.armor.clear();
@@ -110,6 +140,7 @@ export class ModernViewerMaids {
   }
 
   unmount(uuid) {
+    this.swings.delete(uuid);
     const mounted = this.actors.get(uuid);
     if (mounted) {
       this.restore(mounted);
@@ -136,6 +167,7 @@ export class ModernViewerMaids {
   }
 
   park(uuid) {
+    this.swings.delete(uuid);
     const mounted = this.actors.get(uuid);
     if (!mounted) return;
     this.restore(mounted);
@@ -269,11 +301,11 @@ export class ModernViewerMaids {
             sleeping: false,
             begging: false,
             armRise: false,
-            attackAnim: 0,
-            offhandSwing: false,
+            attackAnim: motionState.swing ? Math.min(1, motionState.swing.ageSeconds / .36) % 1 : 0,
+            offhandSwing: motionState.swing?.hand === 'offhand',
             usingItem: false,
             offhandUse: false,
-            swingTime: 0,
+            swingTime: motionState.swing && motionState.swing.ageSeconds < .36 ? 1 + Math.floor(motionState.swing.ageSeconds * 20) : 0,
             task: maidRow.taskId ?? 'touhou_little_maid:idle',
             backpack: 'touhou_little_maid:empty',
             ...eq,
@@ -339,6 +371,7 @@ export class ModernViewerMaids {
         if (disposed) return;
         const motion = {
           horizontalSpeed: motionState.speed,
+          swing: motionState.swing,
           headPitchDegrees: -radToDeg(entity.pitch ?? 0),
           riding: entity.riding === true,
           vehicleType: entity.riding ? entity.vehicleType : null,
@@ -523,6 +556,7 @@ export class ModernViewerMaids {
       if (current) {
         current.actor.setPresentation?.(this.presentation());
         const motionState = this.sampleMotion(uuid, entity, now);
+        motionState.swing = this.swingFor(uuid, entity, now);
         current.actor.update(entity, row, motionState, now);
         if (!current.anchorAt || now - current.anchorAt >= 120) {
           const anchor = current.actor.headAnchor?.();

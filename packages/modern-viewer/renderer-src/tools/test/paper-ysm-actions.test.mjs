@@ -46,6 +46,27 @@ test('ground locomotion blends without snapping, retains gait phase and rejects 
   assert.equal(c.apply({motion:{onGround:true,horizontalSpeed:.05}},2000).base,'idle');
 });
 
+test('local swim keeps the same stroke through speed noise, a single bed touch or surface bob',()=>{
+  const main={animations:Object.fromEntries(['idle','walk','jump','swim','swim_stand'].map(name=>[name,{loop:true,bones:{Root:{rotation:[name==='swim'?80:0,0,0]}}}]))};
+  const m=model(), c=new PaperYsmAnimation(m,main);
+  const water={waterSource:'same_connection_body',inWater:true,onGround:false,horizontalSpeed:1.2};
+  const sample=(time,extra={})=>c.apply({motion:{...water,...extra}},time).base;
+  assert.equal(sample(0),'swim');
+  const start=m.bones.get('Root').quaternion.clone();
+  for (const [time,extra] of [[150,{onGround:true}],[300,{}],[450,{inWater:false}],[600,{}],
+    [750,{horizontalSpeed:.18}],[900,{horizontalSpeed:.22}],[1050,{horizontalSpeed:0}],[1200,{}]]) {
+    assert.equal(sample(time,extra),'swim');
+    assert.ok(start.angleTo(m.bones.get('Root').quaternion)<1e-6);
+  }
+  sample(1350,{horizontalSpeed:0});
+  assert.equal(sample(1550,{horizontalSpeed:0}),'swim_stand');
+  assert.equal(sample(1700,{horizontalSpeed:.22}),'swim_stand');
+  assert.equal(sample(1750,{onGround:true,inWater:false}),'walk');
+  assert.equal(sample(1900),'swim');
+  assert.equal(sample(1950,{riding:true}),'ride');
+  assert.equal(sample(2000,{bodyState:{source:'server',canAct:false}}),'idle');
+});
+
 test('fresh body water selects swim or tread, grounded wading stays walking and transitions remain continuous',()=>{
   const m=model(),main={format_version:'1.8.0',animations:Object.fromEntries(['idle','walk','jump','swim','swim_stand'].map(name=>[name,{loop:true,bones:{Root:{position:[name==='swim'?16:0,0,0]}}}]))};
   const c=new PaperYsmAnimation(m,main),water={inWater:true,onGround:false,horizontalSpeed:2};

@@ -255,7 +255,13 @@ export class PaperYsmPlayers {
     if(!event || event.animation!=='oneSwing')return;
     for(const [uuid,row]of this.states)if(String(row.entityId)===String(event.id)) {
       if(this.fallback.get(uuid)?.bodyState?.canAct===false)return;
-      const prior=this.fallback.get(uuid)??{};prior.swing={hand:event.hand==='left'?'offhand':'mainhand',sequence:++this.sequence,at:now};this.fallback.set(uuid,prior);
+      if (event.uuid && event.uuid !== uuid) return;
+      const prior=this.fallback.get(uuid)??{};
+      // Native oneSwing and a companion hit may describe the same swing.
+      if (prior.swing && now-prior.swing.at < 180 && (event.uuid || prior.swing.companion)) return;
+      prior.swing={hand:event.hand==='left'?'offhand':'mainhand',sequence:++this.sequence,at:now,
+        ...(event.uuid ? {companion:true} : {})};
+      this.fallback.set(uuid,prior);
     }
   }
   motionFor(uuid,entity,now) {
