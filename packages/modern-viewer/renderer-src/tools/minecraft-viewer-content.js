@@ -88,7 +88,12 @@ function cortiObservedSwing(event) {
 const cortiCompanionEffects = createCompanionCombat({
   entity: id => entityCache.get(String(id)),
   dimension: () => typeof cortiCastDimension === 'string' ? cortiCastDimension : null,
-  swing: cortiObservedSwing,
+  swing: event => {
+    cortiObservedSwing(event);
+    if (canonicalEntityName(entityCache.get(String(event.id))?.name) === 'player') {
+      applyEntityAnimation({ ...event, observedCompanion:true });
+    }
+  },
   burst: event => cortiSpawnParticleBurst(event),
 });
 socket.on('entityAnimation', cortiObservedSwing);

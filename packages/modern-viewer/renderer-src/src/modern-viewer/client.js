@@ -876,6 +876,25 @@ const fishingCatchHud = new FishingCatchHud({
 socket.on("fishingCatch", (event) => fishingCatchHud.push(event));
 window.addEventListener("beforeunload", () => fishingCatchHud.dispose(), { once: true });
 
+// A companion may be projected as an ordinary player with no YSM or
+// Bedrock appearance. Pair its native swing and combat observation once.
+const playerSwingSources = new Map();
+socket.on('viewerReset', () => playerSwingSources.clear());
+socket.on('disconnect', () => playerSwingSources.clear());
+function acceptPlayerSwing(event, entity, now) {
+  if (event.animation !== 'oneSwing' || event.isSelf || !entity?.uuid ||
+      canonicalEntityName(entity.name) !== 'player') return true;
+  const uuid = entity.uuid.toLowerCase();
+  const observed = event.observedCompanion === true;
+  if (observed && (event.uuid !== uuid || entity.isSelf)) return false;
+  const key = String(event.id);
+  const prior = playerSwingSources.get(key);
+  if (prior?.uuid === uuid && (prior.observed || observed) && now - prior.at < 180) return false;
+  playerSwingSources.set(key, {uuid, observed, at:now});
+  if (playerSwingSources.size > 128) playerSwingSources.delete(playerSwingSources.keys().next().value);
+  return true;
+}
+
 const stopConnectionStatus = installViewerConnectionStatus(socket, {
   setStatus,
   isRendererReady: () => rendererReady || isObsOverlay,
@@ -3222,6 +3241,7 @@ function applyEntityAnimation(event) {
   const animation = String(event.animation || "idle");
   const allowed = new Set(["walking", "running", "oneSwing", "idle", "crouch", "crouchWalking", "riding"]);
   if (!allowed.has(animation)) return;
+  if (!acceptPlayerSwing(event, entityCache.get(String(event.id)), performance.now())) return;
   const targetId = playerRigKeyForAnimation(event);
   const backendPlayerObject = targetId ? sceneEntityForAvatarRig(targetId)?.playerObject : null;
   const rig = targetId ? ensureAvatarRig(targetId) : null;
