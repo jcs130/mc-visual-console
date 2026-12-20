@@ -75,8 +75,8 @@ function cortiMobMetadata(entity, index) {
   return Array.isArray(metadata) ? metadata[index] : metadata?.[index];
 }
 
-function cortiMobWeapon(entity) {
-  const equipped = String(entity?.equipment?.[0]?.name || '').replace(/^minecraft:/, '');
+function cortiMobWeapon(entity, slot = 0) {
+  const equipped = String(entity?.equipment?.[slot]?.name || '').replace(/^minecraft:/, '');
   return equipped === 'air' ? '' : equipped;
 }
 
@@ -250,13 +250,18 @@ function cortiRangedVisual(model, motion, weapon, side) {
   const size = weapon === 'bow' ? .68 : .65;
   const item = new three.Mesh(new three.PlaneGeometry(size, size), material);
   item.rotation.set(0, -Math.PI / 2, Math.PI / 4);
-  if (weapon === 'crossbow') item.rotateOnWorldAxis(new three.Vector3(0, 0, 1), Math.PI / 2);
-  item.position.z = weapon === 'bow' ? .15 : -.10;
+  if (weapon === 'crossbow') {
+    // The 16px item is a top view. Anchor the stock (12,12) at the palm.
+    // Its stirrup (3,3) and the observed bolt both point down local -Z.
+    item.rotation.set(-Math.PI / 2, 0, -Math.PI / 4);
+    item.position.z = -size * Math.SQRT2 / 4;
+  } else item.position.z = .15;
   group.add(item);
   const arrow = cortiProjectileModel('arrow');
   if (arrow) {
     arrow.rotation.x = -Math.PI / 2;
-    arrow.position.set(0, 0, -.12);
+    if (weapon === 'crossbow') arrow.position.set(0, .028, -.39);
+    else arrow.position.set(0, 0, -.12);
     group.add(arrow);
   }
   const arm = motion.parts.get(side + 'arm')?.[0]?.object;
@@ -264,7 +269,7 @@ function cortiRangedVisual(model, motion, weapon, side) {
   const units = cortiItemUnits(parent);
   parent.add(group);
   group.scale.setScalar(units);
-  motion.ranged = { weapon, side, group, item, inverseArm: new three.Quaternion(), material, arrow, textureName: weapon,
+  motion.ranged = { weapon, side, group, item, model, inverseArm: new three.Quaternion(), material, arrow, textureName: weapon,
     armAttached: Boolean(arm), units };
   return motion.ranged;
 }
@@ -273,16 +278,35 @@ function cortiPoseRangedVisual(ranged, motion, charge, gripScale = 1) {
   const { group, armAttached, side } = ranged;
   const sign = side === 'right' ? 1 : -1;
   const u = ranged.units * gripScale;
-  cortiPoseMobPart(motion.parts, side + 'arm', .38 + 1.07 * charge, -.10 * sign, (.05 + .24 * charge) * sign);
-  cortiPoseMobPart(motion.parts, side === 'right' ? 'leftarm' : 'rightarm',
-    .17 + 1.02 * charge, .14 * sign, -(.06 + .67 * charge) * sign);
+  const crossbow = ranged.weapon === 'crossbow';
+  // OBJ and Bedrock use opposite X for the named arm. Bend both wrists
+  // inward based on the actual shoulder, not the spelling of the bone.
+  const inward = armAttached && Math.abs(group.parent.position.x) > .001
+    ? -Math.sign(group.parent.position.x) : sign;
+  if (crossbow) {
+    cortiPoseMobPart(motion.parts, side + 'arm', .65 + .72 * charge, 0, (.26 + .24 * charge) * inward);
+    cortiPoseMobPart(motion.parts, side === 'right' ? 'leftarm' : 'rightarm',
+      .72 + .70 * charge, 0, -(.49 + .11 * charge) * inward);
+  } else {
+    cortiPoseMobPart(motion.parts, side + 'arm', .38 + 1.07 * charge, -.10 * sign, (.05 + .24 * charge) * sign);
+    cortiPoseMobPart(motion.parts, side === 'right' ? 'leftarm' : 'rightarm',
+      .17 + 1.02 * charge, .14 * sign, -(.06 + .67 * charge) * sign);
+  }
   group.scale.setScalar(u);
   group.position.set((armAttached ? 0 : -.34 * sign) * u,
     (armAttached ? -.59 : 1.2 + .17 * charge) * u, (armAttached ? -.06 : -.34 - .23 * charge) * u);
   // Preserve wrist translation and model yaw, without pitching the artwork
   // and the arrow a second time as the arm rises.
-  group.rotation.set(-.45 * (1 - charge), -.06 * sign, .1 * sign);
-  if (armAttached) group.quaternion.premultiply(ranged.inverseArm.copy(group.parent.quaternion).invert());
+  if (crossbow) group.rotation.set(-.31 * (1 - charge), 0, 0);
+  else group.rotation.set(-.45 * (1 - charge), -.06 * sign, .1 * sign);
+  if (armAttached) {
+    // The arm may itself be under a rotated rig. Cancel the complete
+    // model-relative chain, never model yaw or the observer camera.
+    ranged.inverseArm.identity();
+    for (let part=group.parent; part && part!==ranged.model; part=part.parent)
+      ranged.inverseArm.premultiply(part.quaternion);
+    group.quaternion.premultiply(ranged.inverseArm.invert());
+  }
 }
 
 function cortiMeleeVisual(model, motion, weapon, gripScale = 1, side = 'right') {
@@ -548,13 +572,17 @@ function cortiAnimateWorldEntities(now) {
         cortiPoseMobPart(motion.parts, 'leftarm', .80 - .12 * Math.sin(now * .012));
         model.rotation.x -= .06;
       }
-      const weapon = cortiMobWeapon(entity);
+      const mainWeapon = cortiMobWeapon(entity);
+      const useOffhand = mainWeapon !== 'crossbow' && mainWeapon !== 'bow' &&
+        cortiMobWeapon(entity, 1) === 'crossbow';
+      const weapon = useOffhand ? 'crossbow' : mainWeapon;
       const gripScale = cortiMobGripScale(entity, name);
-      const side = entity.mainArm === 'left' || (entity.mainArm !== 'right' && (Number(cortiMobMetadata(entity, 15)) & 2)) ? 'left' : 'right';
+      const leftMain = entity.mainArm === 'left' || (entity.mainArm !== 'right' && !!(Number(cortiMobMetadata(entity, 15)) & 2));
+      const side = leftMain !== useOffhand ? 'left' : 'right';
       const offSide = side === 'right' ? 'left' : 'right';
       const nativeMain = cortiAttachMobNativeItem(model, motion, side, gripScale, now);
       const nativeOff = cortiAttachMobNativeItem(model, motion, offSide, gripScale, now);
-      if (cortiRangedMobNames.has(name) && (weapon === 'bow' || weapon === 'crossbow')) {
+      if ((weapon === 'crossbow' && biped) || (cortiRangedMobNames.has(name) && weapon === 'bow')) {
         const ranged = cortiRangedVisual(model, motion, weapon, side);
         if (nativeOff) nativeOff.visible = true;
         const flags = Number(cortiMobMetadata(entity, 15)) || 0;
@@ -570,12 +598,17 @@ function cortiAnimateWorldEntities(now) {
         const textureName = aiming && releaseAge >= 320
           ? `${weapon}_pulling_${stage}` : weapon;
         if (ranged.textureName !== textureName) {
-          ranged.material.map = cortiBowTexture(textureName);
-          ranged.material.needsUpdate = true;
-          ranged.textureName = textureName;
+          const texture = cortiBowTexture(textureName);
+          if (texture.image || weapon !== 'crossbow') {
+            ranged.material.map = texture;
+            ranged.material.needsUpdate = true;
+            ranged.textureName = textureName;
+          }
         }
+        // Do not flash the renderer's uncorrected, shoulder-mounted sprite
+        // while changing charge textures. Keep the loaded standby pose.
         ranged.group.visible = Boolean(ranged.material.map?.image);
-        if (nativeMain) nativeMain.visible = !ranged.group.visible;
+        if (nativeMain) nativeMain.visible = weapon !== 'crossbow' && !ranged.group.visible;
         cortiPoseRangedVisual(ranged, motion, charge, gripScale);
         if (ranged.arrow) ranged.arrow.visible = ranged.arrow.userData.arrowTexture?.ready && aiming && charge > .20 && releaseAge >= 320;
       } else if (motion.ranged) {

@@ -5,6 +5,7 @@ import {TextDisplays} from './text-displays.js';
 import {loadTextDisplayFont} from './text-display-font.js';
 import {PaperYsmPlayers,paperYsmAvailabilityText,installPaperYsmRenderGuard} from './paper-ysm.js';
 import {ModernViewerMaids} from './paper-maids.js';
+import {createCompanionCombat} from './companion-combat.js';
 import {normalizeYsmPerformanceSample} from './paper-ysm-performance.js';
 import {installAppearanceSettings} from './appearance-settings.js';
 import {loadPaperBundledAppearances,PaperBundledAppearanceSelection} from './paper-bundled-appearance.js';
@@ -80,7 +81,18 @@ function updateAppearanceUi(){
 socket.on('appearanceAsset',bundle=>cortiYsmPlayers.asset(bundle));
 socket.on('appearanceMotion',event=>cortiYsmPlayers.motion(event));
 socket.on('avatarState',event=>{cortiOwnAppearanceEntity=event?.entity??null;if(cortiLocalAppearance&&cortiOwnAppearanceEntity)cortiLocalAppearance.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);cortiYsmPlayers.bodyMotion(event);});
-socket.on('entityAnimation',event=>cortiYsmPlayers.action(event));
+function cortiObservedSwing(event) {
+  cortiMaids.action(event);
+  cortiYsmPlayers.action(event);
+}
+const cortiCompanionEffects = createCompanionCombat({
+  entity: id => entityCache.get(String(id)),
+  dimension: () => typeof cortiCastDimension === 'string' ? cortiCastDimension : null,
+  swing: cortiObservedSwing,
+  burst: event => cortiSpawnParticleBurst(event),
+});
+socket.on('entityAnimation', cortiObservedSwing);
+socket.on('presentationEvent', cortiCompanionEffects.handle);
 socket.on('appearanceReset',()=>{cortiOwnAppearanceEntity=null;cortiAppearances.clear();cortiYsmPlayers.clear();cortiLocalAppearance?.clear();});
 socket.on('appearanceRemove',event=>{
   const uuid=event?.playerUuid;
@@ -134,7 +146,7 @@ if (typeof isObsOverlay !== 'undefined' && isObsOverlay) {
 }
 socket.on('mapFrame', event => cortiMapPhotos.handleFrame(event));
 socket.on('textDisplay', event => cortiTextDisplays.handle(event));
-const cortiAppearanceClear=()=>{clearCortiPerformance();cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();cortiMaids.clear();};
+const cortiAppearanceClear=()=>{cortiCompanionEffects.clear();clearCortiPerformance();cortiOwnAppearanceEntity=null;cortiLocalAppearance?.clear();cortiAppearances.clear();cortiYsmPlayers.clear();cortiMaids.clear();};
 socket.on('disconnect', () => {cortiContentClear();cortiAppearanceClear();});
 socket.on('viewerReset', () => {cortiContentClear();cortiAppearanceClear();});
 loadViewerContentAssets(fetch,{minecraftVersion:cortiContentMinecraftVersion}).then(({assets,texture})=>{

@@ -189,6 +189,7 @@ function cortiPresentationDisplayState(state) {
 }
 
 function cortiPresentationEvent(event) {
+  if (event?.kind === 'combat' && event.source === 'companion') return;
   if (!event || typeof event.kind !== 'string') return;
   if (event.kind === 'effect') {
     if (!Number.isInteger(event.id) || (event.active !== false && typeof event.name !== 'string')) return;
