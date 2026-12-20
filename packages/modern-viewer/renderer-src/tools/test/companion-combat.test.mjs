@@ -16,6 +16,17 @@ function fixture() {
   return {actors,swings,bursts,...instance};
 }
 
+test('cast-only observations show one source burst, never an invented impact',()=>{
+  const f=fixture();
+  assert.equal(f.handle({...sample,effect:undefined}),false);
+  assert.equal(f.handle({...sample,action:'melee',effect:undefined,target:undefined}),false);
+  assert.equal(f.handle({...sample,effect:undefined,target:undefined}),true);
+  assert.equal(f.swings.length,1);
+  assert.equal(f.bursts.length,1);
+  assert.equal(f.bursts[0].position.x,actor.position.x);
+  assert.equal(f.bursts[0].name,'enchant');
+});
+
 test('observed cast plays once on the sender, with a bounded trail and a hit at the target',()=>{
   const f=fixture();
   assert.equal(f.handle(sample),true);

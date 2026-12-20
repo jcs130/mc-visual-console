@@ -18,8 +18,9 @@ export function createCompanionCombat({ entity, dimension, swing, burst, clock =
     return { current, pos: { x:pos.x, y:pos.y+height*.65, z:pos.z } };
   }
   function handle(event) {
+    const castOnly = event?.action === 'cast' && event.effect === undefined && event.target == null;
     if (event?.kind !== 'combat' || event.source !== 'companion' ||
-        !['cast','melee','ranged'].includes(event.action) || !['hit','heal'].includes(event.effect) ||
+        !['cast','melee','ranged'].includes(event.action) || (!castOnly && event.effect !== 'hit' && !(event.action === 'cast' && event.effect === 'heal')) ||
         !validUuid(event.eventId) || !Number.isSafeInteger(event.occurredAt)) return false;
     const now = clock(), key = event.eventId.toLowerCase();
     const world = dimensionKey(event.world), expected = dimensionKey(dimension());
