@@ -83,3 +83,29 @@ test('companion actions bind to a single incarnation and expire, including offha
   assert.equal(manager.action(event,800),false);
   manager.clear();
 });
+
+import { readFileSync } from 'node:fs';
+test('a plain player projection uses its real player rig once in either delivery order',()=>{
+  const source=readFileSync(new URL('../../src/modern-viewer/client.js',import.meta.url),'utf8');
+  const registry=new Map(), resets={}, triggers=[];
+  let now=100;
+  const select=(begin,end)=>source.slice(source.indexOf(begin),source.indexOf(end,source.indexOf(begin)));
+  const apply=Function('entityCache','socket','performance','ensureAvatarRig',
+    'const rendererReady=true,isObsOverlay=false,isFirstPersonView=false,pendingAvatarState=null,'+
+    'playerModelInstance=null,customCharacterInstances=new Map(),sceneEntityForAvatarRig=()=>null,canonicalEntityName=s=>s;let avatarActionSequence=0;'+
+    select('const playerSwingSources =','const stopConnectionStatus =')+
+    select('function applyEntityAnimation(','function applyEntityDamage(')+
+    select('function playerRigKeyForAnimation(','function normalizeMovementState(')+'return applyEntityAnimation;'
+  )(registry,{on:(k,f)=>resets[k]=f},{now:()=>now},id=>({trigger:action=>triggers.push([id,action])}));
+  const raw={id:actor.entityId,animation:'oneSwing'};
+  const cast={...raw,uuid:actor.uuid,observedCompanion:true};
+  const body={name:'player',id:actor.entityId,uuid:actor.uuid};
+  registry.set(String(raw.id),body);
+  apply(raw); now+=30;apply(cast);
+  assert.deepEqual(triggers,[['11','swing']]);
+  now+=250;apply(cast);now+=25;apply(raw);assert.equal(triggers.length,2);
+  body.uuid=target.uuid;apply(cast);assert.equal(triggers.length,2);
+  apply(raw);assert.equal(triggers.length,3);
+  resets.viewerReset();apply({...cast,uuid:target.uuid});assert.equal(triggers.length,4);
+  body.bodyState={canAct:false};now+=250;apply(raw);assert.equal(triggers.length,4);
+});
