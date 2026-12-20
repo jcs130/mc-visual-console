@@ -1,5 +1,23 @@
 import * as THREE from 'three';
 
+// Model origins, scales and head depth differ. Measure once on entering a
+// prone pose in the entity's local space, excluding hidden props and nametags.
+export function proneBodyOffset(root) {
+  root.updateWorldMatrix(true,true);
+  const parentInverse = root.parent ? root.parent.matrixWorld.clone().invert() : new THREE.Matrix4();
+  const bounds = new THREE.Box3(), part = new THREE.Box3(), transform = new THREE.Matrix4();
+  root.traverseVisible(node => {
+    if (!node.isMesh || !node.geometry) return;
+    const source = node.isSkinnedMesh ? node : node.geometry;
+    if (node.isSkinnedMesh || !source.boundingBox) source.computeBoundingBox();
+    if (!source.boundingBox) return;
+    transform.multiplyMatrices(parentInverse,node.matrixWorld);
+    bounds.union(part.copy(source.boundingBox).applyMatrix4(transform));
+  });
+  if (bounds.isEmpty()) return new THREE.Vector3(0,.28,0);
+  return new THREE.Vector3(0,-bounds.min.y,-(bounds.min.z+bounds.max.z)/2);
+}
+
 // Optional viewer-authored presentation for the standard articulated YSM rig.
 // Original geometry/textures/clips are unchanged. This is not a native YSM clip
 // or a simulation of recovery; only server-confirmed downed state enables it.

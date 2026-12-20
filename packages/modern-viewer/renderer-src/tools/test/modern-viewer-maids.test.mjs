@@ -226,7 +226,9 @@ test('ModernViewerMaids mounts verified TLM 1.5.3 bundle onto entity root, anima
       asset: { available: true, format: 'tlm-bedrock-original', modelId: entry.modelId, jarSha256: catalog.jarSha256, bundleSha256: entry.bundleSha256, bytes: entry.bytes },
     });
     maids.tick(1000);
-    await new Promise(r => setTimeout(r, 30));
+    // Wait for actual bundle verification rather than assuming 30 ms of CPU time.
+    const deadline=performance.now()+3000;
+    while (maids.pending.has(uuid) && performance.now()<deadline) await new Promise(r=>setTimeout(r,5));
     maids.tick(1100);
     const stats = maids.stats();
     assert.equal(stats.rendered, 1);
@@ -234,6 +236,18 @@ test('ModernViewerMaids mounts verified TLM 1.5.3 bundle onto entity root, anima
     assert.equal(body.visible, false);
     assert.equal(armor.visible, false);
     assert.equal(nametag.visible, true);
+    const actor=maids.actors.get(uuid).actor;
+    entity.bodyState={source:'server',pose:'downed',canAct:false};
+    maids.tick(1200);
+    assert.equal(actor.root.rotation.x,Math.PI/2);
+    const bounds=new THREE.Box3();
+    actor.root.updateWorldMatrix(true,true);
+    actor.root.traverseVisible(node=>{if(node.isMesh)bounds.expandByObject(node);});
+    assert.ok(Math.abs(bounds.min.y)<.01,`expected grounded TLM, got ${bounds.min.y}`);
+    entity.bodyState={source:'server',pose:'standing',canAct:true};
+    maids.tick(1300);
+    assert.equal(actor.root.rotation.x,0);
+    assert.deepEqual(actor.root.position.toArray(),[0,0,0]);
     maids.clear();
     assert.equal(maids.stats().rendered, 0);
     assert.equal(body.visible, true);

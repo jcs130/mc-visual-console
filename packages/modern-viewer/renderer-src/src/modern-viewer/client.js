@@ -85,7 +85,7 @@ import {
   resolveNpcPortraitSpec,
 } from "./npc-portraits.js";
 import { withBoatRenderHints } from "./boat-render-hints.js";
-import { normalizeMotionFrame } from "./avatar-motion.js";
+import { motionPoseIdentity, normalizeMotionFrame, verifiedBodyState } from "./avatar-motion.js";
 import { rendererEntityEquipment, installRendererEquipmentHandedness } from "./renderer-equipment.js";
 import { CUTAWAY_MATERIAL_VERSION, hasRoomCeiling, hasDeepRoof, roomCutoffWorldY, roomOcclusionMode, createCutawayUniforms, patchCutawayMaterial, advanceReveal, roomRevealRadius, setRoomFloorMask } from "./room-visibility.js";
 import { displayCameraWorldPosition, installObserverSectionCulling } from "./observer-section-culling.js";
@@ -1004,10 +1004,13 @@ socket.on("avatarState", (state) => {
   if (!state || typeof state !== "object") return;
   if (latestObserverState?.attached === true) state = { ...state, ...latestObserverState.vitals };
   const entity = normalizeEntity(state.entity);
+  const priorEntity = pendingAvatarState?.entity;
+  const sameBody = priorEntity?.id === entity?.id &&
+    (!priorEntity?.uuid || !entity?.uuid || priorEntity.uuid === entity.uuid);
   pendingAvatarState = { ...state, entity };
   obsAvatarAt = performance.now();
   heldItemUseClock.update(isObsOverlay ? currentObsHandState() : pendingAvatarState, obsAvatarAt);
-  const previousMotion = normalizedAvatarMotion;
+  const previousMotion = sameBody ? normalizedAvatarMotion : null;
   normalizedAvatarMotion = normalizeMotionFrame(pendingAvatarState, previousMotion, Date.now());
   if (!normalizedAvatarMotion.teleported && !normalizedAvatarMotion.riding && !previousMotion?.riding) accumulatedWalkDistance += normalizedAvatarMotion.horizontalDistance;
   if (entity?.id !== undefined) entityMotionFrames.set(String(entity.id), normalizedAvatarMotion);
@@ -3364,7 +3367,7 @@ function avatarMotionFrameIdentity(frame) {
     && frame.capturedAt !== null
     && Number.isFinite(Number(frame.capturedAt));
   if (!hasSequence && !hasCapturedAt) return null;
-  return `${hasSequence ? Number(frame.seq) : ""}:${hasCapturedAt ? Number(frame.capturedAt) : ""}:${frame.riding === true}:${frame.vehicleType ?? ""}`;
+  return `${hasSequence ? Number(frame.seq) : ""}:${hasCapturedAt ? Number(frame.capturedAt) : ""}:${motionPoseIdentity(frame)}`;
 }
 
 function deliverAvatarRigFrame(rig, motionFrame) {
@@ -3584,8 +3587,14 @@ function handleEntity(update, movementOnly) {
     return;
   }
 
+  const priorUuid = entityCache.get(id)?.uuid;
+  if (priorUuid && update.uuid && priorUuid.toLowerCase() !== update.uuid.toLowerCase()) {
+    // Entity IDs are recycled. Drop the old pose and model before merging deltas.
+    handleEntity({ id: update.id, delete: true }, false);
+  }
   const previous = entityCache.get(id) || {};
   const merged = { ...previous, ...update };
+  if (previous.bodyState && !verifiedBodyState(update.bodyState)) merged.bodyState = previous.bodyState;
   if (Object.hasOwn(update, "metadata") && !Object.hasOwn(update, "identityName")) {
     delete merged.identityName;
     delete merged.identityKey;
@@ -4636,6 +4645,7 @@ function mountSelectedPlayerModel({ id, signature, entity, sceneEntity, nativeRo
         nativeBodySuppressed: false,
       };
       created.root.visible = !isEntityInvisible(resolveOwnAvatarEntity());
+      created.controller.updateEntity(normalizedAvatarMotion ?? resolveOwnAvatarEntity());
       created.root.userData.lanternFullPlayerModel = true;
       sceneEntity.add(created.root);
       playerModelInstance = instance;

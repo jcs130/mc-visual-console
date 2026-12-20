@@ -231,6 +231,7 @@ function createMinecraftPlayerRig(context) {
       disposed = true;
       // Do not overwrite a newer animation installed by another local system.
       if (model.animation !== animation) return;
+      animation.releasePose(model);
       if (hadOwnAnimation) model.animation = previousAnimation;
       else delete model.animation;
     },

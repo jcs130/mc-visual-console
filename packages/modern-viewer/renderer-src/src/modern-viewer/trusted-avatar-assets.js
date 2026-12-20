@@ -21,6 +21,7 @@ import {
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { clone as cloneSkeleton } from "three/addons/utils/SkeletonUtils.js";
 import { AvatarMotionGraph } from "./avatar-motion.js";
+import { proneBodyOffset } from "./paper-ysm-rest-pose.js";
 import { resolveCharacterVisualProfile } from "./character-visual-profiles.js";
 import {
   TRUSTED_AVATAR_ASSET_ALLOWLIST,
@@ -556,12 +557,16 @@ export function createTrustedAvatarInstance(asset, parsed, entity, options = {})
   root.userData.__lanternOriginalCharacterId = entity?.characterId ?? null;
   root.userData.__lanternTrustedAvatarAssetId = asset.id;
   root.userData.__lanternCharacterVisualManifestId = visualProfile?.asset?.manifestId ?? null;
-  root.add(rootAsset);
+  // Keep the shadow and entity origin level; animation tracks own rootAsset.
+  const posture = new Group();
+  posture.add(rootAsset);
+  root.add(posture);
   const contactShadow = createAvatarContactShadow(layout);
   root.add(contactShadow);
 
   const motionController = createTrustedAvatarMotionController({
     root,
+    posture,
     scene: rootAsset,
     bones,
     animations: parsed?.animations ?? [],
@@ -988,6 +993,7 @@ function createTrustedAvatarMotionController(rig, entity, options = {}) {
   const actionState = { swing: null, hurt: null, use: null };
   let currentLocomotion = null;
   let currentAction = null;
+  let downed = false;
   let lastRenderedAt = null;
   let lastRendererFrame = null;
   let previousBodyYaw = null;
@@ -1035,10 +1041,24 @@ function createTrustedAvatarMotionController(rig, entity, options = {}) {
     },
     updateEntity(nextEntity) {
       if (disposed || !nextEntity) return graph.getState();
-      return graph.setMotion(nextEntity, finiteNumber(now(), Date.now()));
+      const motion = graph.setMotion(nextEntity, finiteNumber(now(), Date.now()));
+      if (downed !== (motion.state === "downed")) {
+        downed = motion.state === "downed";
+        rig.posture.position.set(0, 0, 0);
+        rig.posture.rotation.x = downed ? Math.PI / 2 : 0;
+        if (downed) {
+          mixer?.stopAllAction();
+          currentAction = currentLocomotion = null;
+          actionState.swing = actionState.hurt = actionState.use = null;
+          resetMappedBoneTransforms(rig.bones, bases);
+          resetPosition(rig.scene, sceneBasePosition);
+          rig.posture.position.copy(proneBodyOffset(rig.posture));
+        }
+      }
+      return motion;
     },
     play(rawAction, actionOptions = {}) {
-      if (disposed) return false;
+      if (disposed || downed) return false;
       const normalized = normalizeName(rawAction);
       const locomotion = Object.keys(LOCOMOTION_ALIASES).find((state) => LOCOMOTION_ALIASES[state].includes(normalized));
       if (locomotion) {
@@ -1065,7 +1085,7 @@ function createTrustedAvatarMotionController(rig, entity, options = {}) {
       return true;
     },
     render(renderedAt = now(), rendererFrame = null) {
-      if (disposed) return graph.getState();
+      if (disposed || downed) return graph.getState();
       const normalizedRendererFrame = Number(rendererFrame);
       if (Number.isFinite(normalizedRendererFrame) && normalizedRendererFrame === lastRendererFrame) {
         duplicateFrameSkips += 1;

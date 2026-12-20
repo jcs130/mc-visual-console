@@ -12,6 +12,21 @@ const TICK_SECONDS = 0.05;
 const TELEPORT_DISTANCE = 4;
 const TWO_PI = Math.PI * 2;
 const HEAD_YAW_LIMIT = Math.PI * (75 / 180);
+// Skinview's head plus outer layer is nine model pixels deep.
+export const SKIN_DOWNED_HEIGHT = 4.5 / 16;
+
+export function verifiedBodyState(value) {
+  return value?.source === "server" && typeof value.canAct === "boolean" ? value : undefined;
+}
+
+export function isDowned(value) {
+  return verifiedBodyState(value)?.canAct === false && value.pose === "downed";
+}
+
+// Body and passenger changes can arrive between two position samples.
+export function motionPoseIdentity(frame) {
+  return `${frame.riding === true}:${frame.vehicleType ?? ""}:${frame.bodyState?.pose ?? ""}:${frame.bodyState?.canAct ?? ""}:${frame.sleeping === true}:${frame.bedFacing ?? ""}`;
+}
 const LOCOMOTION_STATES = Object.freeze([
   "idle",
   "walk",
@@ -144,8 +159,7 @@ export function normalizeMotionFrame(raw, previous, receivedAt = Date.now()) {
     sneaking: booleanValue(source.sneaking, source.crouching, entity.sneaking, entity.crouching, prior?.sneaking, false),
     sprinting: booleanValue(source.sprinting, entity.sprinting, prior?.sprinting, false),
     usingHeldItem: booleanValue(source.usingHeldItem, entity.usingHeldItem, prior?.usingHeldItem, false),
-    bodyState: (source.bodyState ?? entity.bodyState)?.source === 'server'
-      ? (source.bodyState ?? entity.bodyState) : prior?.bodyState,
+    bodyState: verifiedBodyState(source.bodyState) ?? verifiedBodyState(entity.bodyState) ?? prior?.bodyState,
     sleeping: booleanValue(source.sleepState?.sleeping, entity.sleepState?.sleeping,
       source.pose!==undefined || entity.pose!==undefined || entity.metadata?.[6]!==undefined
         ? ['sleeping',2].includes(source.pose??entity.pose??entity.metadata[6]) : undefined, prior?.sleeping, false),
@@ -497,7 +511,10 @@ export class PoseDrivenPlayerAnimation {
     const restricted = motion.frame?.bodyState?.canAct === false || motion.frame?.sleeping === true;
     if (restricted || this.wasRestricted) this.stateWeights.clear();
     this.wasRestricted = restricted;
-    player._cortiDownedOffset = motion.state === 'downed' ? .72 : 0;
+    // The renderer mounts the player in a 1/16 scale wrapper, while armor
+    // lives on its parent in world units. Never move the actual entity.
+    const skinPixels = this.defaults.root?.position?.y === 16;
+    player._cortiDownedOffset = motion.state === 'downed' ? (skinPixels ? 1 - SKIN_DOWNED_HEIGHT : .72) : 0;
     this.updateStateWeights(motion.state, delta);
 
     const pose = createPose();
@@ -505,6 +522,7 @@ export class PoseDrivenPlayerAnimation {
       if (weight > 1e-4) applyLocomotionPose(pose, state, weight, motion, this.progress);
     }
     if (!restricted) { applyLookPose(pose, motion); this.applyActionOverlays(pose, motion); }
+    if (motion.state === "downed") pose.root.position.y = -player._cortiDownedOffset * (skinPixels ? 16 : 1);
     applyPose(player, this.defaults, pose);
     if (motion.state === 'sleep') player.rotation.order = 'YXZ';
     return this.getDiagnostics();
@@ -542,6 +560,12 @@ export class PoseDrivenPlayerAnimation {
       .filter(([, node]) => Boolean(node))
       .map(([name]) => name);
     this.stateWeights.clear();
+  }
+
+  releasePose(player) {
+    if (this.player !== player || !this.defaults || !this.wasRestricted) return;
+    restorePlayer(player, this.defaults);
+    player._cortiDownedOffset = 0;
   }
 
   updateStateWeights(activeState, delta) {
@@ -620,7 +644,6 @@ function applyLocomotionPose(pose, state, weight, motion, time) {
   }
   if (state === 'downed') {
     addRotation(pose, 'root', Math.PI / 2, 0, 0, weight);
-    addPosition(pose, 'root', 0, -.72, 0, weight);
     return;
   }
   const gait = motion.gaitPhase;
@@ -912,8 +935,7 @@ function motionSampleIdentity(raw, frame) {
   const source = record(raw);
   const entity = record(source.entity);
   const explicitSeq = finiteInteger(source.seq) ?? finiteInteger(entity.seq);
-  // Passenger updates can arrive separately from movement snapshots.
-  if (explicitSeq !== null) return `seq:${explicitSeq}:ride:${frame.riding}`;
+  if (explicitSeq !== null) return `seq:${explicitSeq}:pose:${motionPoseIdentity(frame)}`;
 
   // When the producer has no sequence number, captured time plus every field
   // that can affect pose or locomotion forms a stable retransmission key. Do

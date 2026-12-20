@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { createNativeBedrockModel } from '../native-viewer/native-entity-model-bedrock.js';
 import { animatePaperMaid, batchMaidGeometry, originalMaidGeometry } from '../native-viewer/native-paper-maid.js';
 import { createPaperYsmActor, paperYsmHeadAnchor, alignBoatHips } from './paper-ysm.js';
+import { isDowned, verifiedBodyState } from './avatar-motion.js';
+import { proneBodyOffset } from './paper-ysm-rest-pose.js';
 import { sha256Bytes } from './item-appearances.js';
 
 const SHA = /^[a-f0-9]{64}$/;
@@ -186,6 +188,11 @@ export class ModernViewerMaids {
     const hidden = new Map();
     this.hideVanilla(rendered, actor.root, hidden);
     rendered.add(actor.root);
+    const row = this.states.get(uuid), entity = this.resolveEntityForState(row);
+    if (entity && (isDowned(entity.bodyState) || actor.downed)) {
+      const now = this.clock();
+      actor.update(entity, row, this.sampleMotion(uuid, entity, now), now);
+    }
     const record = { actor, rendered, hidden, anchorAt: null, anchor: null };
     this.actors.set(uuid, record);
     return record;
@@ -247,7 +254,7 @@ export class ModernViewerMaids {
     texture.generateMipmaps = false;
     texture.needsUpdate = true;
     const material = new THREE.MeshLambertMaterial({ map: texture, side: THREE.DoubleSide, alphaTest: 0.1 });
-    let model, batch, disposed = false;
+    let model, batch, disposed = false, proneOffset = null;
     const root = new THREE.Group(), orientation = new THREE.Group(), content = new THREE.Group();
     root.name = 'modern-viewer-tlm-maid';
     root.add(orientation);
@@ -286,7 +293,8 @@ export class ModernViewerMaids {
         update(entity, maidRow, motionState, now) {
           if (disposed) return;
           const eq = maidEquipmentFlags(entity.equipment);
-          const ageTicks = (now / 50) % 100000;
+          const downed = this.downed = isDowned(entity.bodyState);
+          const ageTicks = downed ? 0 : (now / 50) % 100000;
           const bodyYaw = radToDeg(entity.yaw ?? 0);
           const headYaw = radToDeg(entity.headYaw ?? entity.yaw ?? 0);
           const pitch = -radToDeg(entity.pitch ?? 0);
@@ -294,10 +302,10 @@ export class ModernViewerMaids {
             uuid: maidRow.uuid,
             ageTicks,
             bodyYaw,
-            headYaw,
-            pitch,
-            sitting: maidRow.sitting === true,
-            passenger: entity.riding === true,
+            headYaw: downed ? bodyYaw : headYaw,
+            pitch: downed ? 0 : pitch,
+            sitting: !downed && maidRow.sitting === true,
+            passenger: !downed && entity.riding === true,
             sleeping: false,
             begging: false,
             armRise: false,
@@ -306,7 +314,7 @@ export class ModernViewerMaids {
             usingItem: false,
             offhandUse: false,
             swingTime: motionState.swing && motionState.swing.ageSeconds < .36 ? 1 + Math.floor(motionState.swing.ageSeconds * 20) : 0,
-            task: maidRow.taskId ?? 'touhou_little_maid:idle',
+            task: downed ? 'touhou_little_maid:idle' : maidRow.taskId ?? 'touhou_little_maid:idle',
             backpack: 'touhou_little_maid:empty',
             ...eq,
           };
@@ -318,9 +326,11 @@ export class ModernViewerMaids {
             },
           }, 0);
           root.position.set(0, 0, 0);
-          root.rotation.set(0, 0, 0);
+          root.rotation.set(downed ? Math.PI/2 : 0, 0, 0);
           content.position.y = -1.501 + anim.translateY;
           root.visible = !((Number(entity.metadata?.[0]) || 0) & 32);
+          if (downed && root.visible) root.position.copy(proneOffset ??= proneBodyOffset(root));
+          if (!downed) proneOffset = null;
         },
         headAnchor() {
           return paperYsmHeadAnchor(model, root);
@@ -369,11 +379,14 @@ export class ModernViewerMaids {
       setPresentation: policy => inner.setPresentation?.(policy),
       update(entity, maidRow, motionState, now) {
         if (disposed) return;
+        const bodyState = verifiedBodyState(entity.bodyState);
+        this.downed = isDowned(bodyState);
         const motion = {
+          bodyState,
           horizontalSpeed: motionState.speed,
           swing: motionState.swing,
           headPitchDegrees: -radToDeg(entity.pitch ?? 0),
-          riding: entity.riding === true,
+          riding: entity.riding === true && bodyState?.canAct !== false,
           vehicleType: entity.riding ? entity.vehicleType : null,
           equipment: entity.equipment,
           pose: maidRow.sitting ? 'sitting' : 'standing',
@@ -381,7 +394,7 @@ export class ModernViewerMaids {
         inner.animate({ renderedYaw: entity.yaw ?? 0, pitch: entity.pitch ?? 0, equipment: entity.equipment, motion }, now);
         root.position.set(0, 0, 0);
         root.rotation.set(0, 0, 0);
-        if (entity.riding && /(?:^|:|_)(?:boat|raft)$/.test(entity.vehicleType ?? '')) {
+        if (motion.riding && /(?:^|:|_)(?:boat|raft)$/.test(entity.vehicleType ?? '')) {
           alignBoatHips(inner.model, root);
         }
         root.visible = !((Number(entity.metadata?.[0]) || 0) & 32);
@@ -409,6 +422,11 @@ export class ModernViewerMaids {
       }
     }
     if (!prev.movedAt || now - prev.movedAt > 250) prev.speed = 0;
+    if (verifiedBodyState(entity.bodyState)?.canAct === false) {
+      prev.speed = prev.limbSpeed = 0;
+      delete prev.swing;
+      this.swings.delete(uuid);
+    }
     const targetLimbSpeed = Math.min(1, prev.speed / 4.3);
     prev.limbSpeedOld = prev.limbSpeed;
     prev.limbSpeed += (targetLimbSpeed - prev.limbSpeed) * Math.min(1, dt * 10);

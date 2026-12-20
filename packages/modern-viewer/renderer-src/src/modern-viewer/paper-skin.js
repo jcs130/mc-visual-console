@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { PlayerObject } from 'skinview3d/libs/model.js';
 import { loadImage, loadSkinToCanvas } from 'skinview-utils';
 import { nativeHumanoidWalkAngles } from '../native-viewer/native-player-motion.js';
-import { SKIN_RIDE_ROTATIONS } from './avatar-motion.js';
+import { isDowned, SKIN_DOWNED_HEIGHT, SKIN_RIDE_ROTATIONS } from './avatar-motion.js';
 
 async function loadSkinTexture(row){
   const image=await loadImage('data:image/png;base64,'+row.base64);
@@ -28,9 +28,12 @@ export async function createPaperSkinActor(bundle,model,{loadTexture=loadSkinTex
       const pose=nativeHumanoidWalkAngles({position:phase,speed}).skinview;
       for(const [name,angle]of Object.entries(pose))player.skin[name].rotation.set(angle.x,angle.y,angle.z,angle.order);
       if(riding)for(const [name,x,y,z]of SKIN_RIDE_ROTATIONS)player.skin[name].rotation.set(x,y,z,'ZYX');
-      player.skin.head.rotation.x=-(state.pitch??0);
-      root.visible=true;this.animationState={base:riding?'ride':speed>0?'walk':'idle',errors:[],source:'same_connection_motion',completeEntityParityVerified:false};
+      const downed=isDowned(motion.bodyState);
+      player.skin.head.rotation.x=downed?0:-(state.pitch??0);
+      body.rotation.x=downed?Math.PI/2:0;
+      body.position.set(0,downed?SKIN_DOWNED_HEIGHT*.9375:0,downed?-.9375:0);
+      root.visible=true;this.animationState={base:downed?'downed':riding?'ride':speed>0?'walk':'idle',errors:[],source:'same_connection_motion',completeEntityParityVerified:false};
     },
-    headAnchor(){return root.localToWorld(new THREE.Vector3(0,1.9,0));},
+    headAnchor(){return root.localToWorld(new THREE.Vector3(0,this.animationState?.base==='downed' ? .65 : 1.9,0));},
     dispose(){root.removeFromParent();player.traverse(part=>{part.geometry?.dispose();const materials=Array.isArray(part.material)?part.material:[part.material];for(const material of materials)material?.dispose();});texture.dispose();root.clear();}};
 }

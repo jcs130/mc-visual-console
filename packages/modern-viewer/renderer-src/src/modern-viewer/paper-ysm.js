@@ -1,10 +1,11 @@
 import * as THREE from 'three';
 import {observedHandUse} from './observed-hand-use.js';
+import {verifiedBodyState} from './avatar-motion.js';
 import {batchStaticYsmBones} from './ysm-bone-batch.js';
 import {createNativeBedrockModel} from '../native-viewer/native-entity-model-bedrock.js';
 import {PaperYsmAnimation} from './paper-ysm-animation.js';
 import {PaperYsmHeldItems} from './paper-ysm-items.js';
-import {applyRescuePose,relaxRestTail,supportsRescuePose} from './paper-ysm-rest-pose.js';
+import {applyRescuePose,proneBodyOffset,relaxRestTail,supportsRescuePose} from './paper-ysm-rest-pose.js';
 import {createPaperSkinActor} from './paper-skin.js';
 import {matchesPaperYsmProfile} from './ysm-profile.js';
 export {applyPaperYsmAnimation} from './paper-ysm-animation.js';
@@ -84,6 +85,7 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
     if(![width,height].every(n=>Number.isFinite(n)&&n>0&&n<=4))throw Error('YSM_SCALE_UNSUPPORTED');root.scale.set(width,height,width);
     const animationController=new PaperYsmAnimation(model,animation,{arm,extra:extraAnimation,controllers:definition.files?.player?.animation_controllers??[]});
     const held=new PaperYsmHeldItems(model,itemModels);
+    let proneOffset=null;
     let presentationSignature = '';
     const box=new THREE.Box3().setFromObject(root),size=box.getSize(new THREE.Vector3());
     return {root,model,assetInfo:{modelId:bundle.modelId,assetSha256:bundle.assetSha256,sourceSha256:bundle.sourceSha256,texture:textureId,bones:model.bones.size,cubes:model.cubeCount,faces:model.faceCount,scale:{width,height},bindSizeBlocks:size.toArray(),completeEntityParityVerified:false},
@@ -118,7 +120,7 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
         root.rotation.set(legacyDowned?Math.PI/2:0,
           sleeping&&Number.isFinite(bedYaw)?bedYaw-(state.renderedYaw??0):0,sleeping?Math.PI/2:0,'YXZ');
         if(sleeping)root.rotateY(3*Math.PI/2);
-        root.position.set(0,legacyDowned ? .28 : 0,0);
+        root.position.set(0,0,0);
         const bed=state.motion?.sleepState?.bedPosition;
         if(sleeping && Number.isFinite(bedYaw) && bed && [bed.x,bed.y,bed.z].every(Number.isFinite)) {
           const bounds=paperYsmHeadBounds(model,root);
@@ -151,6 +153,8 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
         }
         for(const reason of activeErrors)if(this.animationIssues.size<16)this.animationIssues.add(reason);
         held.apply(sleeping||downed?[]:state.motion?.equipment??state.equipment,state.motion?.mainArm??'right');this.heldState=held.stats();
+        if(legacyDowned)root.position.copy(proneOffset??=proneBodyOffset(root));
+        else proneOffset=null;
       },
       headAnchor(){return paperYsmHeadAnchor(model,root);},
       dispose(){held.dispose();model.dispose();batch.dispose();material.dispose();texture.dispose();root.removeFromParent();root.clear();}};
@@ -226,16 +230,28 @@ export class PaperYsmPlayers {
     if(!state || row.schemaVersion!==1 || row.source!=='same_connection_java_protocol' || state.epoch!==row.epoch || state.entityId!==row.entityId || !Number.isSafeInteger(row.sequence) || previous && previous.row.sequence>=row.sequence || !Number.isFinite(row.horizontalSpeed) || row.horizontalSpeed<0 || row.horizontalSpeed>30)return;
     this.motions.set(row.playerUuid,{row,at:now});
   }
+  syncBodyState(uuid,entity,local) {
+    const binding=this.states.get(uuid);
+    if(!binding || binding.entityId!==entity.id || entity.uuid?.toLowerCase()!==uuid)return;
+    const state=verifiedBodyState(entity.bodyState);
+    if(!state)return;
+    const prior=local.bodyState;
+    if(prior?.epoch===binding.epoch && prior.entityId===entity.id &&
+       prior.canAct===state.canAct && prior.pose===state.pose)return;
+    if(!state.canAct || prior?.canAct===false) {
+      delete local.swing;
+      this.motions.delete(uuid);
+      local.speed=0;
+    }
+    local.bodyState={...state,epoch:binding.epoch,entityId:entity.id};
+  }
   /** Own-body physics already travels with avatarState. It is not a remote
    * player's inferred pose, water-depth guess, or a change to game physics. */
   bodyMotion(row,now=performance.now()) {
     const entity=row?.entity,uuid=entity?.uuid?.toLowerCase(),binding=this.states.get(uuid);
     if(!binding || binding.entityId!==entity.id || this.entity(entity.id)?.uuid?.toLowerCase()!==uuid)return;
     const local=this.fallback.get(uuid)??{};
-    if(entity.bodyState?.source==='server' && typeof entity.bodyState.canAct==='boolean') {
-      if(local.bodyState?.canAct!==entity.bodyState.canAct) {delete local.swing;this.motions.delete(uuid);}
-      local.bodyState={...entity.bodyState,epoch:binding.epoch,entityId:entity.id};
-    }
+    this.syncBodyState(uuid,entity,local);
     if(typeof entity.sleepState?.sleeping==='boolean') {
       if(local.sleepState?.sleeping!==entity.sleepState.sleeping){delete local.swing;this.motions.delete(uuid);}
       local.sleepState={...entity.sleepState,epoch:binding.epoch,entityId:entity.id};
@@ -265,7 +281,11 @@ export class PaperYsmPlayers {
     }
   }
   motionFor(uuid,entity,now) {
-    const latest=this.motions.get(uuid),local=this.fallback.get(uuid)??{},pos=entity.pos??entity.position;
+    const local=this.fallback.get(uuid)??{},pos=entity.pos??entity.position;
+    // Remote bodies travel on entity updates, without an avatarState event.
+    // Sample the bound entity even if its model loaded after the last packet.
+    this.syncBodyState(uuid,entity,local);
+    const latest=this.motions.get(uuid);
     if(pos && local.position && now>local.at) {
       const d=Math.hypot(pos.x-local.position.x,pos.z-local.position.z);
       // Measure between changed network samples, not the preceding render
@@ -296,9 +316,10 @@ export class PaperYsmPlayers {
     // Legacy host action events cover the owner's locally initiated swing.
     if(local.swing && (!motion.swing || motion.swing.ageSeconds>2))motion.swing={...local.swing,ageSeconds:(now-local.swing.at)/1000};
     // Unlike a velocity sample, an authoritative restriction must not time out.
-    if(local.bodyState && local.bodyState.entityId===entity.id && local.bodyState.epoch===this.states.get(uuid)?.epoch) {
+    delete motion.bodyState;
+    if(local.bodyState && local.bodyState.entityId===entity.id && local.bodyState.epoch===this.states.get(uuid)?.epoch && entity.uuid?.toLowerCase()===uuid) {
       motion.bodyState=local.bodyState;
-      if(!local.bodyState.canAct){motion.horizontalSpeed=0;motion.usingItem=false;delete motion.swing;delete motion.hurt;}
+      if(!local.bodyState.canAct){motion.horizontalSpeed=0;motion.usingItem=false;motion.riding=false;delete motion.swing;delete motion.hurt;}
     }
     if(local.sleepState && local.sleepState.entityId===entity.id && local.sleepState.epoch===this.states.get(uuid)?.epoch) {
       motion.sleepState=local.sleepState;
@@ -362,6 +383,11 @@ export class PaperYsmPlayers {
     const hidden = new Map();
     this.hideVanilla(rendered, actor.root, hidden);
     rendered.add(actor.root);
+    const entity=this.entity(row.entityId);
+    if(verifiedBodyState(entity?.bodyState)?.canAct===false || actor.animationState?.base==='downed') {
+      const now=performance.now();
+      actor.animate({...row,renderedYaw:rendered.rotation.y,pitch:entity.pitch,motion:this.motionFor(uuid,entity,now)},now);
+    }
     this.actors.set(uuid, {actor, rendered, hidden, row});
   }
   rebind(uuid, row, rendered) {

@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import { isObservedProjectile } from '../../src/modern-viewer/observed-projectiles.js';
 import { isObservedArrow } from '../../src/modern-viewer/observed-arrows.js';
 import { rendererNameTagEntity } from '../../src/modern-viewer/nametag-text.js';
+import { verifiedBodyState } from '../../src/modern-viewer/avatar-motion.js';
 
 function harness() {
   const clientSource = readFileSync(new URL('../../src/modern-viewer/client.js', import.meta.url), 'utf8');
@@ -25,7 +26,7 @@ function harness() {
     pendingVillagerStyleChecks: new Set(), entityMotionFrames: new Map(),
     playerHeadIntegrityById: new Map(), villagerModelIntegrityById: new Map(), pendingPlayerHeadChecks: new Set(),
     // The build injects these real projectile and name-tag helpers beside handleEntity.
-    isObservedProjectile, isObservedArrow, rendererNameTagEntity,
+    isObservedProjectile, isObservedArrow, rendererNameTagEntity, verifiedBodyState,
     canonicalEntityName: name => String(name ?? '').replace(/^minecraft:/, ''),
     finiteOr: (value, fallback) => Number.isFinite(value) ? value : fallback,
     normalizeEntity: entity => ({ ...entity }), isRenderableEntity: () => true,
@@ -43,6 +44,21 @@ function harness() {
 }
 
 const player = (id, extra = {}) => ({ id, name: 'player', username: 'viewer-player', isSelf: true, ...extra });
+
+test('sparse updates keep server restrictions through equipment changes and discard them on entity ID reuse',()=>{
+  const f=harness();
+  const bodyState={source:'server',pose:'downed',canAct:false};
+  const entity=player(12,{uuid:'a',isSelf:false,bodyState});
+  f.receive(entity,false);
+  f.receive({id:12,equipment:[]},false);
+  f.receive({id:12,bodyState:{source:'unknown',pose:'standing',canAct:true}},true);
+  assert.equal(f.context.entityCache.get('12').bodyState.pose,'downed');
+  f.receive({id:12,bodyState:{source:'server',pose:'standing',canAct:true}},false);
+  assert.equal(f.context.entityCache.get('12').bodyState.pose,'standing');
+  f.receive(entity,false);
+  f.receive(player(12,{uuid:'b',isSelf:false}),false);
+  assert.equal(f.context.entityCache.get('12').bodyState,undefined);
+});
 
 test('late packets from the old local entity cannot recreate its model after respawn', () => {
   const f = harness();
