@@ -16,6 +16,64 @@ const bytes=JSON.stringify({schema:'local-bedrock-companion/v1',id:'custom',geom
 const digest=createHash('sha256').update(bytes).digest('hex');
 const doc={querySelectorAll:()=>[{dataset:{subject:id,asset,model:'party',texture:'one'},content:digest}]};
 const local={hostname:'127.0.0.1'};
+const projectedDoc={querySelectorAll:()=>[{dataset:{...doc.querySelectorAll()[0].dataset,projection:'companion'},content:digest}]};
+const projected={id:9,uuid:id,type:'player',companionKind:'companion',companionName:'peer'};
+
+test('skin-only projection requires an explicit local opt-in, a tracked peer UUID and companion kind',async()=>{
+  let reads=0;
+  const fetcher=async()=>{reads++;return new Response(bytes);};
+  assert.equal(localCompanionSource(doc,local,fetcher).projection,undefined);
+  assert.equal(localCompanionSource(projectedDoc,{hostname:'viewer.example'},fetcher),null);
+  const load=localCompanionSource(projectedDoc,local,fetcher);
+  const p=new PaperYsmPlayers({entity:()=>projected,localCompanion:load,ownerUuid:()=>id});
+  for(const patch of [{isSelf:true},{uuid:id.replace(/2$/,'3')},{type:'mob'},{companionKind:undefined},{id:'9'}])
+    assert.equal(p.projectCompanion({...projected,...patch}),false);
+  assert.equal(p.projectCompanion(projected),false);
+  p.ownerUuid=()=>null;
+  assert.equal(p.projectCompanion(projected),true);
+  assert.equal(p.projectCompanion(projected),false);
+  assert.equal(reads,0);
+  assert.equal((await load.projection(projected).load()).digest,digest);
+  assert.equal(reads,1);
+  assert.equal(p.assets.size,0);
+  assert.equal(p.choices().some(choice=>choice.id===digest),false);
+});
+
+test('server state wins in either order and invalidates pending local reads',async()=>{
+  const rendered=new THREE.Group();
+  let release;
+  const localCompanion=localCompanionSource(projectedDoc,local,()=>new Promise(resolve=>{release=resolve;}));
+  const p=new PaperYsmPlayers({entity:()=>projected,rendered:()=>rendered,localCompanion});
+  p.projectCompanion(projected);p.tick(1);
+  assert.equal(p.pending.size,1);
+  p.state({...row,mandatory:true,available:false,renderAvailable:false});
+  assert.equal(p.pending.size,0);
+  release(new Response('bad digest'));
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(p.projectCompanion(projected),false);
+  assert.equal(p.states.get(id).mandatory,true);
+  assert.equal(p.failures.size,0);
+  p.clear();p.state(row);
+  assert.equal(p.projectCompanion(projected),false);
+  assert.equal(p.states.get(id).source,row.source);
+});
+
+test('projected binding expires on departure, ID reuse, reassignment, or loss of companion status',()=>{
+  let entity;
+  const localCompanion=localCompanionSource(projectedDoc,local);
+  const p=new PaperYsmPlayers({entity:()=>entity,rendered:()=>null,localCompanion});
+  for(entity of [null,{...projected,uuid:id.replace(/2$/,'3')},{...projected,companionKind:null},{...projected,isSelf:true}]){
+    assert.equal(p.projectCompanion(projected),true);
+    p.syncNativeVisibility();
+    assert.equal(p.states.size,0);
+  }
+  p.projectCompanion(projected);
+  entity={...projected,id:10};
+  assert.equal(p.projectCompanion(entity),true);
+  assert.equal(p.states.get(id).entityId,10);
+  entity=null;p.tick(1);
+  assert.equal(p.states.size,0);
+});
 
 test('local material requires the exact tracked subject and server assignment, never a remote page',async()=>{
   let calls=0;

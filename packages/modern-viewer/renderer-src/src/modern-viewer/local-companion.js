@@ -11,20 +11,30 @@ export function localCompanionSource(doc, location, fetcher = globalThis.fetch) 
   for (const tag of doc.querySelectorAll('meta[name="mc-local-companion"]')) {
     const {subject, asset, model, texture} = tag.dataset;
     if (!uuid.test(subject) || !sha.test(asset) || !sha.test(tag.content) || !model || !texture) continue;
-    pins.set(subject, {asset, model, texture, digest:tag.content});
+    pins.set(subject, {asset, model, texture, digest:tag.content, projected:tag.dataset.projection==='companion'});
     if (pins.size >= 8) break;
   }
   if (!pins.size) return null;
-  return (row, bundle) => {
+  const read = pin => pin.data ??= readLocalRig(pin.digest, fetcher).catch(error=>{
+    pin.data=null;
+    throw error;
+  });
+  const source = (row, bundle) => {
     const pin = pins.get(row.playerUuid);
     if (!pin || !row.available || !row.renderAvailable || row.mandatory || row.selectionSource ||
         row.source !== 'ysm_native_backend' || row.modelId !== pin.model || row.texture !== pin.texture ||
         row.assetSha256 !== pin.asset || bundle.modelId !== pin.model || bundle.assetSha256 !== pin.asset) return null;
-    return pin.data ??= readLocalRig(pin.digest, fetcher).catch(error=>{
-      pin.data=null;
-      throw error;
-    });
+    return read(pin);
   };
+  // Some projections only carry a vanilla skin. A separate document opt-in
+  // permits that exact companion, never a player matched by a display name.
+  if ([...pins.values()].some(pin=>pin.projected)) source.projection = entity => {
+    if (entity?.type!=='player' || entity.companionKind!=='companion' || entity.isSelf ||
+        typeof entity.uuid!=='string' || !Number.isSafeInteger(entity.id)) return null;
+    const pin = pins.get(entity.uuid.toLowerCase());
+    return pin?.projected ? {digest:pin.digest, load:()=>read(pin)} : null;
+  };
+  return source;
 }
 
 async function readLocalRig(digest, fetcher) {

@@ -196,11 +196,31 @@ export class PaperYsmPlayers {
     this.assets.set(bundle.assetSha256,bundle);this.assetSizes.set(bundle.assetSha256,size);this.assetBytes+=size;}
   state(row){if(row?.schemaVersion!==1||!['freesia_worker','ysm_native_backend'].includes(row.source)||row.source==='ysm_native_backend'&&!matchesPaperYsmProfile(row)||typeof row.playerUuid!=='string')return;
     const previous=this.states.get(row.playerUuid);
-    if(previous && previous.epoch!==row.epoch)this.remove(row.playerUuid);
+    if(previous && (previous.source==='local_companion_projection'||previous.epoch!==row.epoch))this.remove(row.playerUuid);
     else if(previous && previous.entityId!==row.entityId)this.leaveView(previous);
     else if(previous && !this.overrides.has(row.playerUuid) && (previous.assetSha256!==row.assetSha256||previous.texture!==row.texture||!row.available||
       (this.localCompanion && (previous.mandatory!==row.mandatory||previous.modelId!==row.modelId||previous.source!==row.source||!row.renderAvailable))))this.unmount(row.playerUuid);
     if(this.states.size<40||this.states.has(row.playerUuid))this.states.set(row.playerUuid,row);}
+  // Presentation only. An actual server state, even an unavailable one, wins.
+  projectCompanion(entity) {
+    const pin=this.localCompanion?.projection?.(entity);
+    if(!pin)return false;
+    const uuid=entity.uuid.toLowerCase(), previous=this.states.get(uuid);
+    if(uuid===this.ownerUuid()?.toLowerCase() || this.overrides.has(uuid))return false;
+    if(previous) {
+      if(previous.source!=='local_companion_projection'||previous.entityId===entity.id)return false;
+      this.remove(uuid);
+    }
+    if(this.states.size>=40)return false;
+    this.states.set(uuid,{source:'local_companion_projection',playerUuid:uuid,entityId:entity.id,
+      available:true,renderAvailable:true,assetSha256:pin.digest,load:pin.load});
+    return true;
+  }
+  projectionBound(row,entity) {
+    return entity?.uuid?.toLowerCase()===row.playerUuid && entity.id===row.entityId &&
+      entity.type==='player' && entity.companionKind==='companion' && !entity.isSelf &&
+      row.playerUuid!==this.ownerUuid()?.toLowerCase();
+  }
   // A locally configured Web model needs a real tracked body, not a fabricated
   // Freesia assignment. No packet, server model ID or authorisation is invented.
   localEntity(entity,epoch){
@@ -432,7 +452,9 @@ export class PaperYsmPlayers {
     let resets = 0;
     for (const [uuid, observed] of this.states) {
       const state = this.effective(observed);
-      const owner = this.entity(state.entityId)?.uuid?.toLowerCase();
+      const entity = this.entity(state.entityId);
+      if(observed.source==='local_companion_projection' && !this.projectionBound(observed,entity)){this.remove(uuid);continue;}
+      const owner = entity?.uuid?.toLowerCase();
       if (owner && owner !== uuid) { this.unmount(uuid); continue; }
       const valid = state.available && owner === uuid;
       const rendered = valid ? this.rendered(state.entityId) : null;
@@ -487,6 +509,8 @@ export class PaperYsmPlayers {
     for(const [uuid,observed]of this.states) {
       const row=this.effective(observed);
       const entity=this.entity(row.entityId),rendered=this.rendered(row.entityId),bound=entity?.uuid?.toLowerCase()===uuid && rendered;
+      const projected=observed.source==='local_companion_projection';
+      if(projected && !this.projectionBound(observed,entity)){this.remove(uuid);continue;}
       const mounted=this.actors.get(uuid);
       if (entity?.uuid && entity.uuid.toLowerCase() !== uuid) { this.unmount(uuid); continue; }
       if (mounted && (!bound || mounted.rendered !== rendered || mounted.actor.root.parent !== rendered)) this.park(uuid);
@@ -517,20 +541,22 @@ export class PaperYsmPlayers {
         this.hideVanilla(rendered,current.actor.root,current.hidden,current.anchor?rendered.localToWorld(current.anchor.clone()):null);continue;
       }
       if(!row.renderAvailable || this.pending.has(uuid) || this.failures.has(uuid))continue;
-      const bundle=this.assets.get(row.assetSha256);if(!bundle || bundle.modelId!==row.modelId)continue;
+      const bundle=this.assets.get(row.assetSha256);if(!projected && (!bundle || bundle.modelId!==row.modelId))continue;
       const marker=++this.sequence;this.pending.set(uuid,marker);
-      const local=this.localCompanion&&!entity.isSelf&&uuid!==this.ownerUuid()?.toLowerCase()&&this.localCompanion(row,bundle);
+      const local=projected?observed.load():this.localCompanion&&!entity.isSelf&&uuid!==this.ownerUuid()?.toLowerCase()&&this.localCompanion(row,bundle);
       const serverActor=()=>this.createActor(bundle,row.texture,{itemModels:this.itemModels});
       const loading=local?local.then(async rig=>{
         const actor=await createLocalRigActor(rig,this.itemModels);
-        actor.assetInfo.selectionSource='local_companion';
+        actor.assetInfo.selectionSource=projected?'local_companion_projection':'local_companion';
         return actor;
       }).catch(error=>{
+        if(projected)throw error;
         console.warn('Local companion unavailable, retaining server presentation',error.message);
         return serverActor();
       }):serverActor();
       void loading.then(actor=>{
         const current=this.effective(this.states.get(uuid));
+        if(projected && !this.projectionBound(observed,this.entity(row.entityId))){actor.dispose();return;}
         if(this.pending.get(uuid)!==marker || !current?.available || current.assetSha256!==row.assetSha256 || current.texture!==row.texture || current.epoch!==row.epoch || current.entityId!==row.entityId || !current.renderAvailable || !this.rendered(row.entityId) || this.entity(row.entityId)?.uuid?.toLowerCase()!==uuid){actor.dispose();return;}
         actor.assetInfo={...actor.assetInfo,selectionSource:row.selectionSource??actor.assetInfo?.selectionSource??'server',serverModelId:observed.modelId};
         this.bind(uuid, current, actor, this.rendered(row.entityId));
