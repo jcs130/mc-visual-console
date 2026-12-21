@@ -61,6 +61,22 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
   const definition=json(bundle,'ysm.json'),geometry=json(bundle,bundle.model),animation=json(bundle,bundle.animation);
   const file=bundle.files[bundle.textures[textureId]];if(!file)throw Error('YSM_TEXTURE_UNAVAILABLE');
   if(definition.spec!==2 || definition.properties?.free!==true)throw Error('YSM_DEFINITION_UNSUPPORTED');
+  const extra=kind=>{const path=bundle.animations?.[kind]??definition.files?.player?.animation?.[kind];return path&&bundle.files[path]?json(bundle,path):null;};
+  return createRigActor({bundle,textureId,geometry,animation,file,properties:definition.properties,
+    arm:extra('arm'),extraAnimation:extra('extra'),controllers:definition.files?.player?.animation_controllers,itemModels,loadTexture});
+}
+
+function createLocalRigActor(rig,itemModels) {
+  // Use the author's motion and held-item clips. Optional parallel controllers
+  // depend on native player-init variables; a fixed local pose selects variants.
+  const animation={...rig.main,animations:Object.fromEntries(Object.entries(rig.main.animations)
+    .filter(([name])=>!/^(?:pre_)?parallel\d+$/.test(name)))};
+  return createRigActor({bundle:{modelId:rig.id,assetSha256:rig.digest,sourceSha256:rig.sourceSha256},
+    textureId:rig.texture,geometry:rig.geometry,animation,file:{base64:rig.png},properties:rig.properties,
+    arm:rig.arm,extraAnimation:null,itemModels,pose:rig});
+}
+
+async function createRigActor({bundle,textureId,geometry,animation,file,properties,arm,extraAnimation,controllers,itemModels,loadTexture,pose}) {
   const bounded=value=>{if(typeof value==='number' && (!Number.isFinite(value)||Math.abs(value)>65536))throw Error('YSM_GEOMETRY_VALUE_BUDGET');if(value && typeof value==='object')for(const child of Object.values(value))bounded(child);};
   bounded(geometry);
   const texture=await (loadTexture??(url=>new THREE.TextureLoader().loadAsync(url)))('data:image/png;base64,'+file.base64);
@@ -74,16 +90,18 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
     // until the original animation layers have been evaluated from real state.
     model.root.visible=false;
     if(model.cubeCount>2048)throw Error('YSM_GEOMETRY_BUDGET');
-    const extra=kind=>{const path=bundle.animations?.[kind]??definition.files?.player?.animation?.[kind];return path&&bundle.files[path]?json(bundle,path):null;};
-    const arm=extra('arm'),extraAnimation=extra('extra');
-    batch=batchStaticYsmBones(model,material,[animation,arm,extraAnimation],['LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand']);
+    const hidden=(pose?.hidden??[]).map(name=>model.bones.get(name));
+    const scaled=Object.entries(pose?.scales??{}).map(([name,value])=>[model.bones.get(name),value]);
+    if(hidden.some(b=>!b)||scaled.some(([b])=>!b))throw Error('LOCAL_RIG_POSE');
+    batch=batchStaticYsmBones(model,material,[animation,arm,extraAnimation],['LeftArm','LeftForeArm','LeftHand','RightArm','RightForeArm','RightHand',
+      ...hidden.map(b=>b.name),...scaled.map(([b])=>b.name)]);
     const root=new THREE.Group(),orientation=new THREE.Group(),content=new THREE.Group();
     root.name='paper-ysm-player';
     root.add(orientation);orientation.add(content);orientation.scale.set(-1,-1,1);orientation.position.y=Math.fround(.01);content.position.y=-1.5;content.add(model.root);
     // YSM2.4.1's documented omitted-property default is .7, not one.
-    const width=definition.properties?.width_scale??.7,height=definition.properties?.height_scale??.7;
+    const width=properties?.width_scale??.7,height=properties?.height_scale??.7;
     if(![width,height].every(n=>Number.isFinite(n)&&n>0&&n<=4))throw Error('YSM_SCALE_UNSUPPORTED');root.scale.set(width,height,width);
-    const animationController=new PaperYsmAnimation(model,animation,{arm,extra:extraAnimation,controllers:definition.files?.player?.animation_controllers??[]});
+    const animationController=new PaperYsmAnimation(model,animation,{arm,extra:extraAnimation,controllers:controllers??[]});
     const held=new PaperYsmHeldItems(model,itemModels);
     let proneOffset=null;
     let presentationSignature = '';
@@ -91,7 +109,8 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
     return {root,model,assetInfo:{modelId:bundle.modelId,assetSha256:bundle.assetSha256,sourceSha256:bundle.sourceSha256,texture:textureId,bones:model.bones.size,cubes:model.cubeCount,faces:model.faceCount,scale:{width,height},bindSizeBlocks:size.toArray(),completeEntityParityVerified:false},
       setPresentation(policy) {
         if (!policy) return;
-        const smooth = policy.avatarSampling === 'smooth', anisotropy = Math.max(1, Math.min(8, Number(policy.anisotropy) || 1)), shadows = policy.shadows === true;
+        const locked = pose?.pixelSampling === true;
+        const smooth = !locked && policy.avatarSampling === 'smooth', anisotropy = locked ? 1 : Math.max(1, Math.min(8, Number(policy.anisotropy) || 1)), shadows = policy.shadows === true;
         const signature = `${smooth}:${anisotropy}:${shadows}`;
         if (presentationSignature === signature) return;
         presentationSignature = signature;
@@ -106,6 +125,8 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
       animate(state,now) {
         model.root.visible=false;
         this.animationState=animationController.apply(state,now);this.animationReason=this.animationState.errors[0]??null;
+        for(const bone of hidden)bone.visible=false;
+        for(const [bone,value] of scaled)bone.scale.setScalar(value);
         // Individual unsupported clips retain their existing diagnostics; an
         // otherwise valid static model need not disappear (e.g. no idle clip).
         model.root.visible=true;
@@ -163,7 +184,8 @@ export async function createPaperYsmActor(bundle,textureId,{itemModels={},loadTe
 
 /** Mounted only onto a currently tracked vanilla player entity with the same UUID. */
 export class PaperYsmPlayers {
-  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,presentation=()=>null,performance=()=>null,ownerUuid=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.performance=performance;this.ownerUuid=ownerUuid;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();
+  constructor({entity,rendered,itemModels={},createActor=createPaperYsmActor,localCompanion=null,presentation=()=>null,performance=()=>null,ownerUuid=()=>null}={}){this.entity=entity;this.rendered=rendered;this.itemModels=itemModels;this.createActor=createActor;this.presentation=presentation;this.performance=performance;this.ownerUuid=ownerUuid;this.nametags=new WeakMap();this.motions=new Map();this.fallback=new Map();this.states=new Map();this.assets=new Map();this.assetSizes=new Map();this.assetBytes=0;this.actors=new Map();this.pending=new Map();this.failures=new Map();this.sequence=0;this.overrides=new Map();this.selectionNotices=new Map();
+    this.localCompanion=localCompanion;
     this.parked=new Map();this.waiting=new Map();this.resumes=0;
   }
   asset(bundle,{maxBytes=8*1024*1024}={}){if(bundle?.schemaVersion!==1||!['ysm-bedrock-original','minecraft-skin-original'].includes(bundle.format)||!bundle.assetSha256)return;
@@ -176,7 +198,8 @@ export class PaperYsmPlayers {
     const previous=this.states.get(row.playerUuid);
     if(previous && previous.epoch!==row.epoch)this.remove(row.playerUuid);
     else if(previous && previous.entityId!==row.entityId)this.leaveView(previous);
-    else if(previous && !this.overrides.has(row.playerUuid) && (previous.assetSha256!==row.assetSha256||previous.texture!==row.texture||!row.available))this.unmount(row.playerUuid);
+    else if(previous && !this.overrides.has(row.playerUuid) && (previous.assetSha256!==row.assetSha256||previous.texture!==row.texture||!row.available||
+      (this.localCompanion && (previous.mandatory!==row.mandatory||previous.modelId!==row.modelId||previous.source!==row.source||!row.renderAvailable))))this.unmount(row.playerUuid);
     if(this.states.size<40||this.states.has(row.playerUuid))this.states.set(row.playerUuid,row);}
   // A locally configured Web model needs a real tracked body, not a fabricated
   // Freesia assignment. No packet, server model ID or authorisation is invented.
@@ -394,7 +417,7 @@ export class PaperYsmPlayers {
     const cached = this.parked.get(uuid);
     if (!cached) return;
     if (cached.until <= performance.now() || !row.available ||
-        ['epoch','assetSha256','texture','modelId','selectionSource'].some(k => cached.row[k] !== row[k])) {
+        ['epoch','assetSha256','texture','modelId','selectionSource','source','mandatory'].some(k => cached.row[k] !== row[k])) {
       this.dropParked(uuid);
       return;
     }
@@ -496,10 +519,20 @@ export class PaperYsmPlayers {
       if(!row.renderAvailable || this.pending.has(uuid) || this.failures.has(uuid))continue;
       const bundle=this.assets.get(row.assetSha256);if(!bundle || bundle.modelId!==row.modelId)continue;
       const marker=++this.sequence;this.pending.set(uuid,marker);
-      void this.createActor(bundle,row.texture,{itemModels:this.itemModels}).then(actor=>{
+      const local=this.localCompanion&&!entity.isSelf&&uuid!==this.ownerUuid()?.toLowerCase()&&this.localCompanion(row,bundle);
+      const serverActor=()=>this.createActor(bundle,row.texture,{itemModels:this.itemModels});
+      const loading=local?local.then(async rig=>{
+        const actor=await createLocalRigActor(rig,this.itemModels);
+        actor.assetInfo.selectionSource='local_companion';
+        return actor;
+      }).catch(error=>{
+        console.warn('Local companion unavailable, retaining server presentation',error.message);
+        return serverActor();
+      }):serverActor();
+      void loading.then(actor=>{
         const current=this.effective(this.states.get(uuid));
         if(this.pending.get(uuid)!==marker || !current?.available || current.assetSha256!==row.assetSha256 || current.texture!==row.texture || current.epoch!==row.epoch || current.entityId!==row.entityId || !current.renderAvailable || !this.rendered(row.entityId) || this.entity(row.entityId)?.uuid?.toLowerCase()!==uuid){actor.dispose();return;}
-        actor.assetInfo={...actor.assetInfo,selectionSource:row.selectionSource??'server',serverModelId:observed.modelId};
+        actor.assetInfo={...actor.assetInfo,selectionSource:row.selectionSource??actor.assetInfo?.selectionSource??'server',serverModelId:observed.modelId};
         this.bind(uuid, current, actor, this.rendered(row.entityId));
       }).catch(error=>{if(this.pending.get(uuid)===marker)this.failures.set(uuid,error.message);}).finally(()=>{if(this.pending.get(uuid)===marker)this.pending.delete(uuid);});
     }

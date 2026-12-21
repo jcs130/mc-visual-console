@@ -4,6 +4,7 @@ import {createHeldMapPreview} from './held-map-preview.js';
 import {TextDisplays} from './text-displays.js';
 import {loadTextDisplayFont} from './text-display-font.js';
 import {PaperYsmPlayers,paperYsmAvailabilityText,installPaperYsmRenderGuard} from './paper-ysm.js';
+import {localCompanionSource} from './local-companion.js';
 import {ModernViewerMaids} from './paper-maids.js';
 import {createCompanionCombat} from './companion-combat.js';
 import {normalizeYsmPerformanceSample} from './paper-ysm-performance.js';
@@ -38,6 +39,7 @@ function currentCortiPerformance() {
 let cortiPerformanceTimer=null;
 let cortiPerformanceRequest=null;
 const cortiYsmPlayers=new PaperYsmPlayers({
+  localCompanion:localCompanionSource(document,globalThis.location),
   itemModels:paperYsmItemModels.models.latest,
   entity:id=>entityCache.get(String(id))??(pendingAvatarState?.entity?.id===id?pendingAvatarState.entity:null),
   rendered:id=>globalThis.world?.entities?.entities?.[String(id)],

@@ -55,7 +55,7 @@ export function createNativeBedrockModel (definition, material, { maxBones = 128
   if (![maxBones, maxCubesPerBone, maxCubes].every(Number.isInteger) ||
       maxBones < 1 || maxBones > 512 || maxCubesPerBone < 1 || maxCubesPerBone > 256 || maxCubes < 1 || maxCubes > 8192 || typeof allowNegativeSizes !== 'boolean') throw Error('NATIVE_BEDROCK_BUDGET_INVALID')
   const geometry = definition?.['minecraft:geometry']?.[0]
-  if (definition?.format_version !== '1.12.0' || !known(definition, ['format_version', 'minecraft:geometry']) || definition['minecraft:geometry'].length !== 1 ||
+  if (!['1.12.0', '1.21.0'].includes(definition?.format_version) || !known(definition, ['format_version', 'minecraft:geometry']) || definition['minecraft:geometry'].length !== 1 ||
       !geometry || !known(geometry, ['description', 'bones']) || !Array.isArray(geometry.bones) || geometry.bones.length > maxBones || !material?.isMaterial) throw Error('NATIVE_BEDROCK_MODEL_UNSUPPORTED')
   const description = geometry.description, dimensions = [description?.texture_width, description?.texture_height]
   if (!vector(dimensions, 2) || !dimensions.every(value => Number.isInteger(value) && value > 0 && value <= 4096)) throw Error('NATIVE_BEDROCK_TEXTURE_DIMENSIONS_INVALID')

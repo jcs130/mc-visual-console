@@ -1,0 +1,67 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import * as THREE from 'three';
+import {localCompanionSource} from '../../src/modern-viewer/local-companion.js';
+import {PaperYsmPlayers,createPaperYsmActor} from '../../src/modern-viewer/paper-ysm.js';
+import {PAPER_YSM_PROFILES} from '../../src/modern-viewer/ysm-profile.js';
+
+const id='00000000-0000-4000-8000-000000000002', asset='a'.repeat(64);
+const profile=PAPER_YSM_PROFILES.ysm_native_backend;
+const row={schemaVersion:1,source:'ysm_native_backend',ysmVersion:profile.version,
+  jarSha256:profile.jar,protocolVersion:profile.protocol,playerUuid:id,entityId:9,epoch:'a',
+  available:true,renderAvailable:true,modelId:'party',texture:'one',assetSha256:asset};
+const bundle={schemaVersion:1,format:'ysm-bedrock-original',assetSha256:asset,modelId:'party'};
+const bytes=JSON.stringify({schema:'local-bedrock-companion/v1',id:'custom',geometry:{},main:{animations:{idle:{}}},png:'iVBORw0KGgo='});
+const digest=createHash('sha256').update(bytes).digest('hex');
+const doc={querySelectorAll:()=>[{dataset:{subject:id,asset,model:'party',texture:'one'},content:digest}]};
+const local={hostname:'127.0.0.1'};
+
+test('local material requires the exact tracked subject and server assignment, never a remote page',async()=>{
+  let calls=0;
+  const read=async(path,options)=>{
+    calls++;assert.equal(path,'/player-appearances/assets/'+digest+'.json');
+    assert.equal(options.mode,'same-origin');assert.equal(options.redirect,'error');return new Response(bytes);
+  };
+  assert.equal(localCompanionSource(doc,{hostname:'viewer.example'},read),null);
+  const load=localCompanionSource(doc,local,read);
+  for(const patch of [{playerUuid:id.slice(0,-1)+'1'},{texture:'two'},{assetSha256:'b'.repeat(64)},
+    {mandatory:true},{selectionSource:'web_viewer_override'},{source:'freesia_worker'},
+    {modelId:'other'},{available:false},{renderAvailable:false}])assert.equal(load({...row,...patch},bundle),null);
+  assert.equal(load(row,{...bundle,assetSha256:'wrong'}),null);
+  assert.equal(calls,0);
+  const first=load(row,bundle);
+  assert.equal(load(row,bundle),first);
+  assert.equal((await first).digest,digest);assert.equal(calls,1);
+});
+
+test('bad bytes fail closed and a subsequent visit can retry',async()=>{
+  let n=0;
+  const load=localCompanionSource(doc,local,async()=>new Response(n++?bytes:'changed'));
+  await assert.rejects(load(row,bundle),/LOCAL_RIG_HASH/);
+  assert.equal((await load(row,bundle)).id,'custom');
+});
+
+test('owner and self skip peer binding, offline local file falls back, no late actor after removal',async()=>{
+  for(const mode of ['owner','self','offline','left']){
+    const rendered=new THREE.Group();let reads=0,disposed=0;
+    const p=new PaperYsmPlayers({entity:()=>({uuid:id,isSelf:mode==='self'}),rendered:()=>rendered,
+      ownerUuid:()=>mode==='owner'?id:null,
+      localCompanion:()=>{reads++;return Promise.reject(Error('offline'));},
+      createActor:async()=>({root:new THREE.Group(),assetInfo:{modelId:'party'},dispose(){disposed++;}})});
+    p.state(row);p.asset(bundle);p.tick(0);
+    if(mode==='left')p.remove(id);
+    await new Promise(resolve=>setImmediate(resolve));
+    assert.equal(reads,['self','owner'].includes(mode)?0:1);
+    assert.equal(p.stats().rendered,mode==='left'?0:1);
+    if(mode!=='left')assert.equal(p.stats().assets[0].selectionSource,'server');
+    p.clear();assert.equal(disposed,1);
+  }
+});
+
+test('a network asset cannot self-assert local access',async()=>{
+  const file=value=>({base64:Buffer.from(JSON.stringify(value)).toString('base64')});
+  await assert.rejects(createPaperYsmActor({...bundle,model:'m',animation:'a',textures:{one:'t'},
+    local:true,files:{'ysm.json':file({spec:2,properties:{free:false}}),m:file({}),a:file({}),t:file({})}},'one'),
+    /YSM_DEFINITION_UNSUPPORTED/);
+});
