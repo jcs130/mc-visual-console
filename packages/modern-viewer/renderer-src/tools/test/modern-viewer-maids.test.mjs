@@ -4,6 +4,20 @@ import { existsSync, readFileSync } from 'node:fs';
 import * as THREE from 'three';
 import { ModernViewerMaids } from '../../src/modern-viewer/paper-maids.js';
 
+test('an allay carrying a projected YSM actor never stacks another fallback body',()=>{
+  const entity={type:'mob',name:'allay',id:17};
+  const row={asset:{available:true},entityId:17};
+  const group=new THREE.Group(),root=new THREE.Group();
+  root.name='paper-ysm-player';
+  const manager=new ModernViewerMaids({entity:()=>entity,rendered:()=>group});
+  assert.equal(manager.liveGroup(row,entity),group);
+  group.add(root);
+  assert.equal(manager.liveGroup(row,entity),null);
+  group.remove(root);
+  assert.equal(manager.liveGroup(row,entity),group);
+});
+
+
 function fixture() {
   const entities = new Map(), groups = new Map(), built = [];
   let now=1000;

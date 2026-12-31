@@ -527,7 +527,9 @@ export class ModernViewerMaids {
     if (!entity || entity.isValid === false || !row?.asset?.available) return null;
     const rendered = this.rendered(entity.id ?? row.entityId);
     if (!rendered) return null;
-    if (nativeMaid(entity)) return rendered;
+    // A verified YSM projection already owns the body. Never stack a TLM
+    // fallback on it, or allow it to hide the projected actor.
+    if (nativeMaid(entity)) return rendered.children?.some(child => child.name === 'paper-ysm-player') ? null : rendered;
     // Only the explicit maid projection protocol may replace a skinless
     // companion player. Ordinary players and delivered YSM skins take priority.
     if ((entity.type === 'player' || entity.name === 'player') && row.maidId && row.asset.format === 'tlm-bedrock-original' &&

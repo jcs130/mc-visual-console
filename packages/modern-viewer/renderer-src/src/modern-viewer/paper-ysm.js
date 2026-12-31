@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import {isCompanionCarrier} from './local-companion.js';
 import {observedHandUse} from './observed-hand-use.js';
 import {verifiedBodyState} from './avatar-motion.js';
 import {batchStaticYsmBones} from './ysm-bone-batch.js';
@@ -209,7 +210,10 @@ export class PaperYsmPlayers {
     if(uuid===this.ownerUuid()?.toLowerCase() || this.overrides.has(uuid))return false;
     if(previous) {
       if(previous.source!=='local_companion_projection'||previous.entityId===entity.id)return false;
-      this.remove(uuid);
+      // Reattach the same verified rig to the new carrier on the next draw.
+      // No model or motion may stay bound to the released numeric entity ID.
+      this.park(uuid);
+      this.remove(uuid,true);
     }
     if(this.states.size>=40)return false;
     this.states.set(uuid,{source:'local_companion_projection',playerUuid:uuid,entityId:entity.id,
@@ -217,8 +221,7 @@ export class PaperYsmPlayers {
     return true;
   }
   projectionBound(row,entity) {
-    return entity?.uuid?.toLowerCase()===row.playerUuid && entity.id===row.entityId &&
-      entity.type==='player' && entity.companionKind==='companion' && !entity.isSelf &&
+    return isCompanionCarrier(entity) && entity.uuid.toLowerCase()===row.playerUuid && entity.id===row.entityId &&
       row.playerUuid!==this.ownerUuid()?.toLowerCase();
   }
   // A locally configured Web model needs a real tracked body, not a fabricated
@@ -398,7 +401,7 @@ export class PaperYsmPlayers {
     if (now >= wait.until || this.failures.has(uuid)) {
       for (const [child, visible] of wait.hidden) child.visible = visible;
       wait.hidden.clear();
-    } else this.hideVanilla(rendered, null, wait.hidden);
+    } else this.hideVanilla(rendered, null, wait.hidden, null, this.states.get(uuid)?.source==='local_companion_projection');
   }
   dropParked(uuid) {
     const entry = this.parked.get(uuid);
@@ -424,7 +427,7 @@ export class PaperYsmPlayers {
   bind(uuid, row, actor, rendered) {
     this.releaseWaiting(uuid);
     const hidden = new Map();
-    this.hideVanilla(rendered, actor.root, hidden);
+    this.hideVanilla(rendered, actor.root, hidden, null, row.source==='local_companion_projection');
     rendered.add(actor.root);
     const entity=this.entity(row.entityId);
     if(verifiedBodyState(entity?.bodyState)?.canAct===false || actor.animationState?.base==='downed') {
@@ -472,7 +475,7 @@ export class PaperYsmPlayers {
       if (rendered.children.some(child => child !== current.actor.root &&
         (child.name === 'mesh' ? child.children.some(part => part.name !== 'nametag' && part.visible)
           : child.name.startsWith('geometry_armor_') && child.visible))) resets++;
-      this.hideVanilla(rendered, current.actor.root, current.hidden);
+      this.hideVanilla(rendered, current.actor.root, current.hidden, null, state.source==='local_companion_projection');
     }
     for (const [uuid, cached] of this.parked) {
       if (cached.until <= now) { this.dropParked(uuid); continue; }
@@ -538,7 +541,7 @@ export class PaperYsmPlayers {
         if(!current.anchorAt || now-current.anchorAt>=100){const anchor=current.actor.headAnchor?.();current.anchorAt=now;
           current.anchor=anchor?rendered.worldToLocal(anchor):null;
           if(current.anchor)current.actor.framingHeight=Math.max(.5,current.anchor.y-.22);}
-        this.hideVanilla(rendered,current.actor.root,current.hidden,current.anchor?rendered.localToWorld(current.anchor.clone()):null);continue;
+        this.hideVanilla(rendered,current.actor.root,current.hidden,current.anchor?rendered.localToWorld(current.anchor.clone()):null,projected);continue;
       }
       if(!row.renderAvailable || this.pending.has(uuid) || this.failures.has(uuid))continue;
       const bundle=this.assets.get(row.assetSha256);if(!projected && (!bundle || bundle.modelId!==row.modelId))continue;
@@ -563,10 +566,10 @@ export class PaperYsmPlayers {
       }).catch(error=>{if(this.pending.get(uuid)===marker)this.failures.set(uuid,error.message);}).finally(()=>{if(this.pending.get(uuid)===marker)this.pending.delete(uuid);});
     }
   }
-  hideVanilla(rendered,actor,hidden,anchor) {
+  hideVanilla(rendered,actor,hidden,anchor,projected=false) {
     const hide=child=>{if(!hidden.has(child))hidden.set(child,child.visible);child.visible=false;};
     for(const child of rendered.children)if(child!==actor) {
-      if(child.name==='mesh') {
+      if(child.name==='mesh' && !(projected && child.isMesh)) {
         // Player skin wrapper also contains the live nametag. Preserve the
         // wrapper/tag and hide only its vanilla body and equipment subtree.
         for(const part of child.children)if(part.name!=='nametag')hide(part);else if(anchor) {
@@ -574,6 +577,9 @@ export class PaperYsmPlayers {
           part.position.copy(child.worldToLocal(anchor.clone()));
         }
       }else if(child.name.startsWith('geometry_armor_'))hide(child);
+      // A carrier can have a second top-level entity_mesh or loose wings.
+      // Recheck after native render as these parts can be replaced mid-frame.
+      else if(projected && child.name!=='nametag' && !child.getObjectByName?.('nametag'))hide(child);
     }
   }
   stats(){return {resumes:this.resumes,parked:this.parked.size,states:this.states.size,rendered:this.actors.size,pending:this.pending.size,failed:this.failures.size,unavailable:[...this.states.values()].map(r=>this.effective(r)).filter(r=>r.available&&!r.renderAvailable).length,errors:[...this.failures.values()],animationUnavailable:[...this.actors.values()].map(a=>a.actor.animationReason).filter(Boolean),heldUnavailable:[...this.actors.values()].flatMap(a=>Object.values(a.actor.heldState??{}).filter(hand=>hand.status==='unavailable')),actors:[...this.actors].map(([uuid,a])=>({uuid,animation:a.actor.animationState,held:a.actor.heldState})),assets:[...this.actors.values()].map(a=>a.actor.assetInfo)};}

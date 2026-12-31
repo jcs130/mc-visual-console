@@ -81,9 +81,14 @@ function updateAppearanceUi(){
   appearanceUi.update({...selection,subject:entity?.username??pendingAvatarState?.username??'当前观战人物'});
 }
 socket.on('appearanceAsset',bundle=>cortiYsmPlayers.asset(bundle));
-if(cortiYsmPlayers.localCompanion?.projection)socket.on('entity',entity=>{
-  if(!entity?.delete && entity?.companionKind==='companion')cortiYsmPlayers.projectCompanion(entity);
-});
+function cortiProjectCompanion(entity) {
+  if (!cortiYsmPlayers.localCompanion?.projection) return;
+  const uuid = entity.uuid?.toLowerCase();
+  if (!uuid) return;
+  const row = cortiYsmPlayers.states.get(uuid);
+  if (row?.entityId === entity.id) return;
+  cortiYsmPlayers.projectCompanion(entity);
+}
 socket.on('appearanceMotion',event=>cortiYsmPlayers.motion(event));
 socket.on('avatarState',event=>{cortiOwnAppearanceEntity=event?.entity??null;if(cortiLocalAppearance&&cortiOwnAppearanceEntity)cortiLocalAppearance.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);cortiYsmPlayers.bodyMotion(event);});
 function cortiObservedSwing(event) {

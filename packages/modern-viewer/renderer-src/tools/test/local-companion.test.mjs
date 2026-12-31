@@ -117,6 +117,78 @@ test('owner and self skip peer binding, offline local file falls back, no late a
   }
 });
 
+
+test('a confirmed, locally selected allay carrier can change ID without matching wild allays or bystanders',()=>{
+  let entity={...projected,type:'mob',name:'minecraft:allay'};
+  const pin=localCompanionSource(projectedDoc,local);
+  const p=new PaperYsmPlayers({entity:n=>n===entity?.id?entity:null,rendered:()=>null,localCompanion:pin});
+  for(const change of [{uuid:id.replace(/2$/,'3')},{name:'vex'},{companionKind:null},{isSelf:true},{isValid:false}])
+    assert.equal(p.projectCompanion({...entity,...change}),false);
+  assert.equal(p.projectCompanion(entity),true);
+  p.syncNativeVisibility();
+  assert.equal(p.states.get(id)?.entityId,9);
+  entity={...projected,id:10};
+  assert.equal(p.projectCompanion(entity),true);
+  p.syncNativeVisibility();
+  assert.equal(p.states.get(id)?.entityId,10);
+  entity={...projected,id:11,type:'mob',name:'allay'};
+  assert.equal(p.projectCompanion(entity),true);
+  p.syncNativeVisibility();
+  assert.equal(p.states.get(id)?.entityId,11);
+  entity.companionKind=undefined;
+  p.syncNativeVisibility();
+  assert.equal(p.states.size,0);
+});
+
+test('a projected peer hides the whole carrier, including late submeshes, and restores it on reassignment',()=>{
+  let entity={...projected,type:'mob',name:'allay'};
+  const pin=localCompanionSource(projectedDoc,local);
+  const group=new THREE.Group(),body=new THREE.Mesh(),wing=new THREE.Mesh(),label=new THREE.Group();
+  body.name='entity_mesh';wing.name='wing';label.name='nametag';
+  const mesh=new THREE.Group();mesh.name='mesh';mesh.add(label);
+  group.add(body,mesh);
+  const p=new PaperYsmPlayers({entity:()=>entity,rendered:()=>group,localCompanion:pin});
+  assert.equal(p.projectCompanion(entity),true);
+  p.syncNativeVisibility();
+  assert.equal(body.visible,false);
+  const actor={root:new THREE.Group(),dispose(){this.root.removeFromParent()}};
+  p.bind(id,p.states.get(id),actor,group);
+  group.add(wing);
+  body.visible=true;
+  p.syncNativeVisibility();
+  assert.equal(body.visible,false);
+  assert.equal(wing.visible,false);
+  assert.equal(actor.root.visible,true);
+  assert.equal(label.visible,true);
+  entity={...entity,uuid:id.replace(/2$/,'3')};
+  p.syncNativeVisibility();
+  assert.equal(body.visible,true);
+  assert.equal(wing.visible,true);
+  assert.equal(actor.root.parent,null);
+  assert.equal(p.states.size,0);
+});
+
+test('a live companion model follows its UUID to a new carrier without a second load or ghost at the old ID',()=>{
+  const skin=new THREE.Group(), fish=new THREE.Group();
+  const orig=new THREE.Group();orig.name='entity_mesh';fish.add(orig);
+  let entity=projected;
+  const localCompanion=localCompanionSource(projectedDoc,local);
+  const p=new PaperYsmPlayers({entity:n=>n===entity.id?entity:null,rendered:n=>n===9?skin:fish,localCompanion});
+  const actor={root:new THREE.Group(),dispose(){this.root.removeFromParent()}};
+  p.projectCompanion(entity);
+  p.bind(id,p.states.get(id),actor,skin);
+  entity={...projected,type:'mob',name:'allay',id:12};
+  assert.equal(p.projectCompanion(entity),true);
+  p.syncNativeVisibility();
+  assert.equal(actor.root.parent,fish);
+  assert.equal(orig.visible,false);
+  assert.equal(skin.children.length,0);
+  assert.equal(p.actors.size,1);
+  assert.equal(p.resumes,1);
+  p.clear();
+  assert.equal(orig.visible,true);
+});
+
 test('a network asset cannot self-assert local access',async()=>{
   const file=value=>({base64:Buffer.from(JSON.stringify(value)).toString('base64')});
   await assert.rejects(createPaperYsmActor({...bundle,model:'m',animation:'a',textures:{one:'t'},

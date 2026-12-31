@@ -5,6 +5,14 @@ const sha = /^[a-f0-9]{64}$/;
 const uuid = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 const maxBytes = 8 * 1024 * 1024;
 
+// Only a server-recognized companion may use a local projection. The name
+// on its nametag, equipment, location and proximity confer no identity.
+export function isCompanionCarrier(entity) {
+  if (entity?.companionKind !== 'companion' || entity.isSelf || entity.isValid === false ||
+      typeof entity.uuid !== 'string' || !Number.isSafeInteger(entity.id)) return false;
+  return entity.type === 'player' || entity.name === 'allay' || entity.name === 'minecraft:allay';
+}
+
 export function localCompanionSource(doc, location, fetcher = globalThis.fetch) {
   if (location?.hostname !== '127.0.0.1' || !doc?.querySelectorAll) return null;
   const pins = new Map();
@@ -26,11 +34,10 @@ export function localCompanionSource(doc, location, fetcher = globalThis.fetch) 
         row.assetSha256 !== pin.asset || bundle.modelId !== pin.model || bundle.assetSha256 !== pin.asset) return null;
     return read(pin);
   };
-  // Some projections only carry a vanilla skin. A separate document opt-in
-  // permits that exact companion, never a player matched by a display name.
+  // The same identity can arrive as a player skin or an allay carrier.
+  // Both require a local opt-in and the exact pinned UUID.
   if ([...pins.values()].some(pin=>pin.projected)) source.projection = entity => {
-    if (entity?.type!=='player' || entity.companionKind!=='companion' || entity.isSelf ||
-        typeof entity.uuid!=='string' || !Number.isSafeInteger(entity.id)) return null;
+    if (!isCompanionCarrier(entity)) return null;
     const pin = pins.get(entity.uuid.toLowerCase());
     return pin?.projected ? {digest:pin.digest, load:()=>read(pin)} : null;
   };

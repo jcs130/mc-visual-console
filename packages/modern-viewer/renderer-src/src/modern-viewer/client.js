@@ -3608,6 +3608,11 @@ function handleEntity(update, movementOnly) {
   const normalized = normalizeEntity(merged);
   const previousRenderable = isRenderableEntity(previous);
   entityCache.set(id, normalized);
+  // Bind against the merged, UUID-checked cache. Assignment, motion and
+  // identity can arrive in separate packets on a returning projection.
+  if (normalized.companionKind === "companion" && typeof cortiProjectCompanion === "function") {
+    cortiProjectCompanion(normalized);
+  }
   fishingVisuals?.updateEntity(normalized);
   fishingVisuals?.sync();
   if (resolveCustomCharacterDefinition(normalized) || isOwnAvatarEntity(normalized)) {
