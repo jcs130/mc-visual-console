@@ -4,6 +4,7 @@ import {createHeldMapPreview} from './held-map-preview.js';
 import {TextDisplays} from './text-displays.js';
 import {loadTextDisplayFont} from './text-display-font.js';
 import {PaperYsmPlayers,paperYsmAvailabilityText,installPaperYsmRenderGuard} from './paper-ysm.js';
+import {localCompanionSource} from './local-companion.js';
 import {ModernViewerMaids} from './paper-maids.js';
 import {createCompanionCombat} from './companion-combat.js';
 import {normalizeYsmPerformanceSample} from './paper-ysm-performance.js';
@@ -38,6 +39,7 @@ function currentCortiPerformance() {
 let cortiPerformanceTimer=null;
 let cortiPerformanceRequest=null;
 const cortiYsmPlayers=new PaperYsmPlayers({
+  localCompanion:localCompanionSource(document,globalThis.location),
   itemModels:paperYsmItemModels.models.latest,
   entity:id=>entityCache.get(String(id))??(pendingAvatarState?.entity?.id===id?pendingAvatarState.entity:null),
   rendered:id=>globalThis.world?.entities?.entities?.[String(id)],
@@ -79,6 +81,14 @@ function updateAppearanceUi(){
   appearanceUi.update({...selection,subject:entity?.username??pendingAvatarState?.username??'当前观战人物'});
 }
 socket.on('appearanceAsset',bundle=>cortiYsmPlayers.asset(bundle));
+function cortiProjectCompanion(entity) {
+  if (!cortiYsmPlayers.localCompanion?.projection) return;
+  const uuid = entity.uuid?.toLowerCase();
+  if (!uuid) return;
+  const row = cortiYsmPlayers.states.get(uuid);
+  if (row?.entityId === entity.id) return;
+  cortiYsmPlayers.projectCompanion(entity);
+}
 socket.on('appearanceMotion',event=>cortiYsmPlayers.motion(event));
 socket.on('avatarState',event=>{cortiOwnAppearanceEntity=event?.entity??null;if(cortiLocalAppearance&&cortiOwnAppearanceEntity)cortiLocalAppearance.attach(cortiYsmPlayers,cortiOwnAppearanceEntity);cortiYsmPlayers.bodyMotion(event);});
 function cortiObservedSwing(event) {
